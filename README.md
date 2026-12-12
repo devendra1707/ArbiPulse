@@ -129,11 +129,14 @@ Open **`http://localhost:8080`** in your browser.
 
 ---
 
-## Deploying on Render (Free Tier)
+## Deploying on Render (Docker — Recommended)
 
-1. Push this repository to GitHub/GitLab.
-2. Create a new **Web Service** on Render:
-   - **Build Command:** `mvn clean package -DskipTests`
-   - **Start Command:** `java -jar target/options-cross-scanner-1.0.0.jar`
+1. Push this repository (including [`Dockerfile`](Dockerfile) and [`.dockerignore`](.dockerignore)) to GitHub (`devendraf101/ArbiPulse`).
+2. In Render **New Web Service**:
+   - **Language:** `Docker`
+   - **Branch:** `main`
+   - **Dockerfile Path:** `./Dockerfile` (default)
+   - **Health Check Path (optional):** `/api/v1/scanner/ping`
 3. Add your referral code environment variables (`DELTA_REFERRAL_CODE`, `BYBIT_REFERRAL_CODE`, `SHARK_REFERRAL_CODE`, `COINSWITCH_REFERRAL_CODE`) in Render's **Environment** tab.
-4. *(Optional)* Add an external monitor (e.g., UptimeRobot / cron-job.org) pointing to `https://<your-app>.onrender.com/api/v1/scanner/ping` so the service stays awake even when no browser tabs are open.
+4. Click **Deploy Web Service**. The container is tuned with `-XX:MaxRAMPercentage=75.0` to run smoothly within Render's 512 MB Free Tier.
+5. *(Optional)* Add an external monitor (e.g., UptimeRobot / cron-job.org) pointing to `https://<your-app>.onrender.com/api/v1/scanner/ping` so the service stays awake even when no browser tabs are open.
