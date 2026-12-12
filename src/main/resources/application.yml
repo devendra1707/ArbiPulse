@@ -1,0 +1,75 @@
+server:
+  port: ${PORT:8080}
+  compression:
+    enabled: true
+    mime-types: text/html,text/xml,text/plain,text/css,text/javascript,application/javascript,application/json
+    min-response-size: 1024
+
+spring:
+  application:
+    name: options-cross-scanner
+  thymeleaf:
+    cache: true
+    prefix: classpath:/templates/
+    suffix: .html
+  threads:
+    virtual:
+      enabled: true
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics
+
+scanner:
+  refresh-interval-ms: 60000
+  http-connect-timeout-ms: 3000
+  http-read-timeout-ms: 5000
+  taker-fee-bps: 5.0
+  site:
+    brand-name: ArbiPulse
+    tagline: Cross-Exchange Options, Futures & INR Arbitrage Scanner
+    location: Mumbai, Maharashtra, India
+    support-email: support@arbipulse.in
+  keep-alive:
+    enabled: true
+    interval-ms: 5000
+    target-url: ${KEEP_ALIVE_URL:${RENDER_EXTERNAL_URL:http://localhost:8080}}
+  exchanges:
+    delta:
+      name: Delta Exchange India
+      url: https://india.delta.exchange
+      signup-url: https://india.delta.exchange/app/signup
+      referral-param: code
+      referral-code: ${DELTA_REFERRAL_CODE:ARBIPULSE_DELTA}
+      api-base: https://api.india.delta.exchange/v2
+      inr-rate: 85.0
+      enabled: true
+    bybit:
+      name: Bybit
+      url: https://www.bybit.com
+      signup-url: https://www.bybit.com/invite
+      referral-param: ref
+      referral-code: ${BYBIT_REFERRAL_CODE:ARBIPULSE_BYBIT}
+      api-base: https://api.bybit.com/v5
+      inr-rate: 87.5
+      enabled: true
+    shark:
+      name: Shark Exchange
+      url: https://sharkexchange.in
+      signup-url: https://sharkexchange.in/register
+      referral-param: ref
+      referral-code: ${SHARK_REFERRAL_CODE:ARBIPULSE_SHARK}
+      api-base: https://api.sharkexchange.in/v1
+      inr-rate: 89.0
+      enabled: true
+    coinswitch:
+      name: CoinSwitch
+      url: https://coinswitch.co
+      signup-url: https://coinswitch.co/in/refer
+      referral-param: ref
+      referral-code: ${COINSWITCH_REFERRAL_CODE:ARBIPULSE_CS}
+      api-base: https://coinswitch.co/trade/api/v2
+      inr-rate: 89.5
+      enabled: true
