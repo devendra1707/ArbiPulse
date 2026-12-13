@@ -2,6 +2,8 @@ package com.sharkdelta.scanner.controller;
 
 import com.sharkdelta.scanner.model.OptionQuote;
 import com.sharkdelta.scanner.model.ScannerSnapshot;
+import com.sharkdelta.scanner.service.AutoTradeBotService;
+import com.sharkdelta.scanner.service.BotAuthService;
 import com.sharkdelta.scanner.service.MarketScannerService;
 import org.springframework.stereotype.Controller;
 import org.springframework.ui.Model;
@@ -14,9 +16,17 @@ import java.util.List;
 public class ScannerController {
 
     private final MarketScannerService scannerService;
+    private final AutoTradeBotService autoTradeBotService;
+    private final BotAuthService botAuthService;
 
-    public ScannerController(MarketScannerService scannerService) {
+    public ScannerController(
+            MarketScannerService scannerService,
+            AutoTradeBotService autoTradeBotService,
+            BotAuthService botAuthService
+    ) {
         this.scannerService = scannerService;
+        this.autoTradeBotService = autoTradeBotService;
+        this.botAuthService = botAuthService;
     }
 
     @GetMapping("/")
@@ -57,6 +67,11 @@ public class ScannerController {
 
         model.addAttribute("snapshot", snapshot);
         model.addAttribute("site", scannerService.getSiteConfig());
+        boolean botAuthed = botAuthService.isAuthenticated();
+        String botUser = botAuthed ? botAuthService.currentUsername() : "";
+        model.addAttribute("botAuthed", botAuthed);
+        model.addAttribute("botOperator", botUser);
+        model.addAttribute("botState", botAuthed ? autoTradeBotService.getState(botUser) : redactedBotState());
         model.addAttribute("quotes", filteredQuotes);
         model.addAttribute("hedgePairs", hedgePairs);
         model.addAttribute("quantityPlans", quantityPlans);
@@ -71,5 +86,14 @@ public class ScannerController {
         model.addAttribute("slippagePct", slippagePct);
         model.addAttribute("inrRates", rates);
         return "index";
+    }
+
+    private com.sharkdelta.scanner.model.AutoBotState redactedBotState() {
+        return new com.sharkdelta.scanner.model.AutoBotState(
+                false, "LOCKED", 0.0, 0.0, 0.0, 0.0, 0, 0.0, 0.0, 0.0,
+                0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0.0,
+                java.util.Map.of(), java.util.List.of(), java.util.List.of(),
+                java.util.List.of(), "Authentication required"
+        );
     }
 }

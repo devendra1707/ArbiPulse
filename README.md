@@ -1,98 +1,77 @@
-# ArbiPulse — Options, Futures & INR Cross-Exchange Scanner
+# ArbiPulse — Options, Futures & INR Cross-Exchange Scanner + Auto-Trade Bot
 
-**ArbiPulse** is a production-ready, non-blocking **Spring Boot 3 (Spring MVC + Thymeleaf + Java 17)** web application that scans real-time options, perpetual futures, expiry futures, and spot prices across **Delta Exchange India**, **Bybit**, **Shark Exchange**, and **CoinSwitch** — with live per-exchange `1$ = ₹INR` conversion, orderbook depth checks, and delta-neutral quantity sizing.
+**ArbiPulse** is a production-ready, non-blocking **Spring Boot 3 (Spring MVC + Thymeleaf + Spring Security JWT + PostgreSQL + Flyway + Java 17)** web application that scans real-time options, perpetual futures, expiry futures, and spot prices across **Delta Exchange India**, **Bybit**, **Shark Exchange**, and **CoinSwitch** — with live per-exchange `1$ = ₹INR` conversion, orderbook depth checks, delta-neutral quantity sizing, and an authenticated **Paper / Live Auto-Trade Bot**.
 
 ---
 
 ## Key Features
 
-- **Instant Page Load (Zero Hang-Up):**
+- **Instant Page Load (Zero Hang-Up) & 1-Second Auto-Refresh:**
   - `GET /` renders immediately from an in-memory `AtomicReference<ScannerSnapshot>` cache (`< 10ms`) without blocking on external HTTP calls.
-  - Background `@Scheduled` worker fetches live exchange feeds asynchronously in parallel with strict `3s` connect / `5s` read timeouts and graceful fallback.
-- **Multi-Exchange Coverage:**
-  - **Delta Exchange India**, **Bybit**, **Shark Exchange**, and **CoinSwitch** — with direct trade links and dynamic **`Create Account`** referral links.
-- **Automatic 1-Minute Market Refresh + Manual Refresh:**
-  - Auto-refreshes live market data every **60 seconds** (`scanner.refresh-interval-ms: 60000`).
+  - Refreshes live market data and UI every **1 second** (`scanner.refresh-interval-ms: 1000`), while background exchange HTTP polls run asynchronously.
   - Both the in-app **Refresh Now** button (`POST /api/v1/scanner/refresh`) and browser reload (`F5`) trigger fresh data pulls.
+- **IST (`Asia/Kolkata`) Timezone Everywhere:**
+  - All timestamps (`Updated` date/time, trade open/close times, and security audit logs) run in **IST** (`APP_TIMEZONE=Asia/Kolkata`), even on UTC cloud servers like Render.
 - **5-Second Keep-Alive Ping (Render Free-Tier Ready):**
   - Backend self-ping scheduler (`KeepAliveScheduler`) + frontend browser heartbeat hit `GET /api/v1/scanner/ping` every **5 seconds** to help keep free-tier cloud services awake.
-- **Live Per-Exchange `1$ = ₹INR` Normalization:**
-  - Tracks live USD/INR and Indian USDT/INR rates for each exchange (e.g., Delta `₹85`, Bybit P2P/Spot, CoinSwitch, Shark) and calculates true **Net (₹ INR)** profit and **Capital (₹ INR)** required.
-  - Supports live manual rate overrides in the filter bar.
-- **Orderbook Depth & Low-Loss Guardrails:**
-  - Displays **Depth (Buy/Sell)** (`bid1Size` / `ask_size`) and **Max Safe Fill** on every contract.
-  - Automatically flags rows as **`SAFE ARB`**, **`MARGINAL`**, **`LOW LIQUIDITY`**, or **`AVOID`**.
-- **Call + Put Locked-Profit Hedge Matrix & Exact Quantity Sizing:**
-  - Computes exact **Buy / Sell Qty** per exchange with a **30% margin safety buffer** to prevent liquidation and directional mismatch.
-- **Responsive Sticky Header & Production Footer:**
-  - Fixed glassmorphic top header and responsive mobile/tablet/desktop layout with genuine location, dynamic copyright year, and risk disclaimer.
+- **Multi-Exchange Coverage & Dynamic Referral Links:**
+  - **Delta Exchange India**, **Bybit**, **Shark Exchange**, and **CoinSwitch** — with direct trade links and dynamic **`Create Account`** referral links in the sticky responsive header and production footer.
+  - Automatically falls back to **Deribit Public Options API** (`BTC` & `ETH`) if Bybit is geo-blocked on US cloud regions.
+- **Live Per-Exchange `1$ = ₹INR` Normalization & Orderbook Depth:**
+  - Tracks live USD/INR, Bybit P2P USDT/INR, and Indian exchange USDT/INR rates; computes true **Net (₹ INR)** and **Capital (₹ INR)**.
+  - Displays **Depth (Buy/Sell)** and **Max Safe Fill**, flagging rows as **`SAFE ARB`**, **`MARGINAL`**, **`LOW LIQUIDITY`**, or **`AVOID`**.
+- **Auto-Trade Bot ($1–$5 Small-Wallet Ready + Adaptive Loss-Shield):**
+  - **Paper Mode (Default):** Runs on 100% pure live market bid/ask Mark-to-Market PnL (zero hardcoded ticks, zero default profit) so you can observe real market behavior.
+  - **Live Mode:** Signed HMAC-SHA256 orders for **Delta Exchange India** and **Bybit V5** with **atomic rollback** if Leg 2 fails.
+  - **Live Profit vs Loss Breakdown:** Displays Total Profit, Total Loss, Net PnL, Win Rate %, and Loss-Shield status.
+  - **Adaptive Loss-Shield:** Places losing contracts in a **10-minute cooldown** and tightens `Min Diff %` (`+2%` per loss).
+  - **Kill-Switch & Close All:** Clicking **Stop (Kill-Switch)** or **Close All Positions** immediately closes every open trade.
+- **Bot-Only Spring Security + HS256 JWT + PostgreSQL + Flyway:**
+  - **Public Market Dashboard (`GET /`) remains 100% open without login.**
+  - **Auto-Trade Bot & Security Audit Logs** require **JWT authentication** (`Authorization: Bearer <token>` or `ARBIPULSE_JWT` `HttpOnly; SameSite=Lax` cookie).
+  - Supports **Create Account** (`username`, `email`, `mobileNumber`, `password`) and **Login** via **Username, Mobile Number, or Email + Password** with **BCrypt (strength 12)** and **5-attempt brute-force lockout**.
+  - **Flyway Migrations (`V1__init_and_upgrade_schema.sql`)** + Hibernate `ddl-auto: validate` safely manage `bot_users`, `security_audit_logs`, and `trade_executions`.
 
 ---
 
-## How the Application Works (Architecture)
+## Architecture Overview
 
 ```text
 Browser (Thymeleaf + vanilla JS)
    │
-   ├── GET /                          ──► ScannerController (instant <10ms from AtomicReference cache)
-   ├── GET /api/v1/scanner/snapshot   ──► ScannerApiController (filtered quotes, hedge pairs, qty plans, INR rates)
-   ├── POST /api/v1/scanner/refresh   ──► MarketScannerService.refreshNowAndGet() (on-demand live fetch)
-   ├── GET /api/v1/scanner/ping       ──► KeepAliveScheduler (5-second heartbeat for Render)
+   ├── GET /                             ──► Public Dashboard (instant <10ms, zero login required)
+   ├── GET /api/v1/scanner/snapshot      ──► Live BTC/ETH/XAUT quotes, hedge pairs, qty plans, INR rates
+   ├── GET /api/v1/scanner/ping          ──► 5s Keep-Alive heartbeat
    │
-   └── Background @Scheduled Tasks (MarketScannerService + ExchangeFeedClient)
-         ├── Delta Exchange India API (/v2/tickers, /v2/assets)
-         ├── Bybit V5 Public API (/v5/market/tickers, P2P USDT/INR)
-         ├── Shark Exchange & CoinSwitch Probes + Indian USDT/INR Ticker
-         └── Open FX Rate API (USD -> INR)
+   ├── POST /api/v1/scanner/bot/auth/*   ──► Register / Login (Username|Mobile|Email) / Logout (HS256 JWT + BCrypt)
+   ├── /api/v1/scanner/bot/**            ──► JWT-Protected Auto-Trade Bot Controls & Live/Paper Execution
+   └── /api/v1/scanner/audit/**          ──► JWT-Protected Security Audit & Login/Logout History (IP, Location, IST)
+         │
+         └── PostgreSQL + Flyway (bot_users, security_audit_logs, trade_executions)
 ```
 
 ---
 
-## Core Trading Use Cases
-
-### Use Case 1: Single Option Cross-Exchange Arbitrage (`Options Cross Scanner`)
-1. Filter by **Asset** (`BTC`, `ETH`, `XAUT`), **Expiry**, **Type** (`Calls` / `Puts`), and set **Min diff ($)** (recommended `>= $5` to avoid small-spread fee traps).
-2. Look for rows marked **`SAFE ARB`** where **`Max Safe Fill >= Buy / Sell Qty`** (green).
-3. Buy the option on the cheaper exchange (`Delta ask`) and simultaneously Sell/Short the **exact same Strike, Expiry, Type, and Quantity** on the dearer exchange (`Bybit bid` / `Shark bid`).
-4. Check **`Net (₹ INR)`** to confirm profit after each exchange's `1$ = ₹INR` rate and fees.
-
-### Use Case 2: Call + Put Delta-Neutral Hedge (`Call + Put Locked-Profit Hedge Matrix`)
-- **Important:** Simply buying a Put on Delta and buying a Call on Shark is a volatility bet (it can lose money in a flat market due to time decay).
-- To **lock profit regardless of market direction**, the Hedge Matrix pairs **Call + Put** at the same Strike & Expiry:
-  - Buy Call + Put on the cheaper exchange (`Delta`)
-  - Sell Call + Put (same quantity) on the dearer exchange (`Bybit`)
-- Both directional movement and time decay cancel out, locking **`Locked Net ($)`** and **`Locked Net (₹ INR)`**.
-
-### Use Case 3: Cross-Exchange INR & Quantity Planning
-1. Enter your **Capital ($)** (e.g., `$1000`) and **Slippage (%)** (e.g., `0.25%`).
-2. Review the **Cross-Exchange Exact Quantity Sizing** table to see:
-   - Exact **1$ Rate (₹)** per exchange
-   - Exact **Capital (₹ INR)** needed on each exchange
-   - **Exact Qty to Trade** & **Delta Lots (0.001)** so both legs match 1:1.
-
----
-
-## Low-Loss Risk Rules (Must Follow)
-1. **Only trade `SAFE ARB` / `LOCKED PROFIT` rows** — never trade `AVOID` or `LOW LIQUIDITY` rows.
-2. **Verify `Depth (Buy/Sell)` and `Max Safe Fill`** — never place an order larger than top-of-book depth without checking the exchange orderbook.
-3. **Match exact quantities** on both Buy and Sell legs.
-4. **Keep 30%+ margin buffer** on the short/sell exchange to avoid liquidation during sudden price spikes.
-
----
-
-## Configuration & Dynamic Referral Codes
+## Configuration & Environment Variables
 
 Edit [`src/main/resources/application.yml`](src/main/resources/application.yml) or set environment variables on Render:
 
 | Environment Variable | Default | Purpose |
 | :--- | :--- | :--- |
 | `PORT` | `8080` | Server HTTP port |
-| `RENDER_EXTERNAL_URL` | `http://localhost:8080` | Public URL used by 5s Keep-Alive ping |
-| `KEEP_ALIVE_URL` | `${RENDER_EXTERNAL_URL}` | Custom Keep-Alive ping target URL |
-| `DELTA_REFERRAL_CODE` | `ARBIPULSE_DELTA` | Your Delta Exchange referral code |
-| `BYBIT_REFERRAL_CODE` | `ARBIPULSE_BYBIT` | Your Bybit referral code |
-| `SHARK_REFERRAL_CODE` | `ARBIPULSE_SHARK` | Your Shark Exchange referral code |
-| `COINSWITCH_REFERRAL_CODE` | `ARBIPULSE_CS` | Your CoinSwitch referral code |
+| `APP_TIMEZONE` | `Asia/Kolkata` | Application timezone (IST) |
+| `SPRING_DATASOURCE_URL` | `jdbc:postgresql://localhost:5432/arbipulse` | PostgreSQL JDBC URL |
+| `SPRING_DATASOURCE_USERNAME` | `postgres` | Database username |
+| `SPRING_DATASOURCE_PASSWORD` | `root` | Database password |
+| `BOT_ADMIN_USER` / `BOT_ADMIN_PASS` | `admin` / `ArbiPulse@2026` | Default operator credentials |
+| `JWT_SECRET` | *(configured default)* | HS256 JWT signing secret (min 32 chars in prod) |
+| `TRADING_MODE` | `PAPER` | `PAPER` (testing) or `LIVE` |
+| `DELTA_API_KEY` / `DELTA_API_SECRET` | *(empty)* | Delta Exchange India API credentials |
+| `BYBIT_API_KEY` / `BYBIT_API_SECRET` | *(empty)* | Bybit V5 API credentials |
+| `SHARK_API_KEY` / `SHARK_API_SECRET` | *(empty)* | Shark Exchange API credentials |
+| `COINSWITCH_API_KEY` / `COINSWITCH_API_SECRET` | *(empty)* | CoinSwitch API credentials |
+| `DELTA_REFERRAL_CODE`, `BYBIT_REFERRAL_CODE`, `SHARK_REFERRAL_CODE`, `COINSWITCH_REFERRAL_CODE` | `ARBIPULSE_*` | Dynamic exchange referral codes |
+| `RENDER_EXTERNAL_URL` | `http://localhost:8080` | Target URL for 5s Keep-Alive ping |
 
 ---
 
@@ -101,6 +80,7 @@ Edit [`src/main/resources/application.yml`](src/main/resources/application.yml) 
 ### Prerequisites
 - **Java 17** (or newer)
 - **Maven 3.8+**
+- **PostgreSQL** (`CREATE DATABASE arbipulse;`)
 
 ### Commands
 ```bash
@@ -117,26 +97,36 @@ Open **`http://localhost:8080`** in your browser.
 
 ## REST API Reference
 
-| Method | Endpoint | Description |
-| :--- | :--- | :--- |
-| `GET` | `/` | Main Thymeleaf dashboard (instant non-blocking load) |
-| `GET` | `/api/v1/scanner/snapshot` | Live filtered quotes, hedge pairs, quantity plans, tickers & INR rates |
-| `POST` | `/api/v1/scanner/refresh` | Trigger immediate live refresh across all exchanges |
-| `GET` | `/api/v1/scanner/exchanges` | Exchange URLs, dynamic referral signup links, and latency |
-| `GET` | `/api/v1/scanner/ping` | Lightweight 5s keep-alive endpoint (`{"status":"ALIVE"}`) |
-| `GET` | `/api/v1/scanner/keep-alive` | Keep-alive ping statistics (`totalPings`, `successPings`, `uptimeSeconds`) |
-| `GET` | `/api/v1/scanner/health` | Application health and feed source mode |
+| Method | Endpoint | Auth | Description |
+| :--- | :--- | :--- | :--- |
+| `GET` | `/` | Public | Main Thymeleaf dashboard |
+| `GET` | `/api/v1/scanner/snapshot` | Public | Live filtered quotes, hedge pairs, qty plans, tickers & INR rates |
+| `POST` | `/api/v1/scanner/refresh` | Public | Trigger immediate live refresh across all exchanges |
+| `GET` | `/api/v1/scanner/exchanges` | Public | Exchange URLs, dynamic referral signup links, and latency |
+| `GET` | `/api/v1/scanner/ping` | Public | Lightweight 5s keep-alive endpoint (`{"status":"ALIVE"}`) |
+| `GET` | `/api/v1/scanner/keep-alive` | Public | Keep-alive ping statistics |
+| `GET` | `/api/v1/scanner/health` | Public | Application health and feed source mode |
+| `POST` | `/api/v1/scanner/bot/auth/register` | Public | Create operator account (`username`, `email`, `mobileNumber`, `password`) + issue JWT |
+| `POST` | `/api/v1/scanner/bot/auth/login` | Public | Login via `identifier` (Username / Mobile / Email) + `password` + issue JWT |
+| `GET` | `/api/v1/scanner/bot/auth/status` | Public | Current JWT authentication status |
+| `POST` | `/api/v1/scanner/bot/auth/logout` | JWT | Revoke JWT token, clear cookie & log `LOGOUT` |
+| `GET` | `/api/v1/scanner/bot/state` | JWT | Bot state, wallet, open/closed trades, PnL & Loss-Shield status |
+| `POST` | `/api/v1/scanner/bot/start` | JWT | Start Auto-Trade Bot |
+| `POST` | `/api/v1/scanner/bot/stop` | JWT | Kill-Switch: Stop bot & close all open trades |
+| `POST` | `/api/v1/scanner/bot/close-all` | JWT | Immediately close all open positions |
+| `POST` | `/api/v1/scanner/bot/mode` | JWT | Switch between `PAPER` and `LIVE` |
+| `POST` | `/api/v1/scanner/bot/config` | JWT | Update wallet, max/trade, min edge, take-profit & max-loss |
+| `GET` | `/api/v1/scanner/audit/logs` | JWT | Filterable security audit logs (`username`, `eventType`, `ipAddress`) |
+| `GET` | `/api/v1/scanner/audit/auth-history` | JWT | Login / Logout / Failed-attempt history with IP, Location & IST time |
 
 ---
 
-## Deploying on Render (Docker — Recommended)
+## Deploying on Render (Docker)
 
-1. Push this repository (including [`Dockerfile`](Dockerfile) and [`.dockerignore`](.dockerignore)) to GitHub (`devendraf101/ArbiPulse`).
+1. Push this repository (including [`Dockerfile`](Dockerfile) and [`.dockerignore`](.dockerignore)) to GitHub (`main` branch).
 2. In Render **New Web Service**:
    - **Language:** `Docker`
-   - **Branch:** `main`
-   - **Dockerfile Path:** `./Dockerfile` (default)
-   - **Health Check Path (optional):** `/api/v1/scanner/ping`
-3. Add your referral code environment variables (`DELTA_REFERRAL_CODE`, `BYBIT_REFERRAL_CODE`, `SHARK_REFERRAL_CODE`, `COINSWITCH_REFERRAL_CODE`) in Render's **Environment** tab.
-4. Click **Deploy Web Service**. The container is tuned with `-XX:MaxRAMPercentage=75.0` to run smoothly within Render's 512 MB Free Tier.
-5. *(Optional)* Add an external monitor (e.g., UptimeRobot / cron-job.org) pointing to `https://<your-app>.onrender.com/api/v1/scanner/ping` so the service stays awake even when no browser tabs are open.
+   - **Dockerfile Path:** `./Dockerfile`
+   - **Health Check Path:** `/api/v1/scanner/ping`
+3. Add a Render PostgreSQL database and set `SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_USERNAME`, `SPRING_DATASOURCE_PASSWORD`, `JWT_SECRET`, `BOT_ADMIN_PASS`, and your referral/exchange env vars in Render's **Environment** tab.
+4. Click **Deploy Web Service**.

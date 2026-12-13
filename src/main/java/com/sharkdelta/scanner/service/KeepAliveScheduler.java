@@ -12,7 +12,9 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.time.LocalTime;
+import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -26,7 +28,7 @@ import java.util.concurrent.atomic.AtomicReference;
 public class KeepAliveScheduler {
 
     private static final Logger log = LoggerFactory.getLogger(KeepAliveScheduler.class);
-    private static final DateTimeFormatter TIME_FMT = DateTimeFormatter.ofPattern("hh:mm:ss a");
+    private static final DateTimeFormatter TIME_FMT = DateTimeFormatter.ofPattern("hh:mm:ss a", Locale.ENGLISH);
 
     private final ScannerProperties properties;
     private final HttpClient httpClient;
@@ -66,16 +68,23 @@ public class KeepAliveScheduler {
             HttpResponse<Void> res = httpClient.send(req, HttpResponse.BodyHandlers.discarding());
             lastLatencyMs.set(System.currentTimeMillis() - start);
             lastStatusCode.set(res.statusCode());
-            lastPingAt.set(LocalTime.now().format(TIME_FMT));
+            lastPingAt.set(LocalTime.now(appZone()).format(TIME_FMT) + " IST");
             if (res.statusCode() >= 200 && res.statusCode() < 300) {
                 successPings.incrementAndGet();
             }
         } catch (Exception ex) {
             lastLatencyMs.set(System.currentTimeMillis() - start);
             lastStatusCode.set(0);
-            lastPingAt.set(LocalTime.now().format(TIME_FMT));
+            lastPingAt.set(LocalTime.now(appZone()).format(TIME_FMT) + " IST");
             log.debug("Keep-alive ping to {} failed: {}", pingUrl, ex.getMessage());
         }
+    }
+
+    private ZoneId appZone() {
+        String tz = properties.site() != null && properties.site().timezone() != null
+                ? properties.site().timezone()
+                : "Asia/Kolkata";
+        return ZoneId.of(tz);
     }
 
     public long getUptimeSeconds() {

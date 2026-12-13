@@ -1,5 +1,11 @@
 server:
   port: ${PORT:8080}
+  servlet:
+    session:
+      timeout: 30m
+      cookie:
+        http-only: true
+        same-site: lax
   compression:
     enabled: true
     mime-types: text/html,text/xml,text/plain,text/css,text/javascript,application/javascript,application/json
@@ -8,6 +14,21 @@ server:
 spring:
   application:
     name: options-cross-scanner
+  datasource:
+    url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5432/arbipulse}
+    username: ${SPRING_DATASOURCE_USERNAME:postgres}
+    password: ${SPRING_DATASOURCE_PASSWORD:root}
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    open-in-view: false
+  flyway:
+    enabled: true
+    baseline-on-migrate: true
+    baseline-version: 0
+    locations: classpath:db/migration
+  jackson:
+    time-zone: Asia/Kolkata
   thymeleaf:
     cache: true
     prefix: classpath:/templates/
@@ -23,7 +44,7 @@ management:
         include: health,info,metrics
 
 scanner:
-  refresh-interval-ms: 60000
+  refresh-interval-ms: 1000
   http-connect-timeout-ms: 3000
   http-read-timeout-ms: 5000
   taker-fee-bps: 5.0
@@ -32,10 +53,36 @@ scanner:
     tagline: Cross-Exchange Options, Futures & INR Arbitrage Scanner
     location: Mumbai, Maharashtra, India
     support-email: support@arbipulse.in
+    timezone: ${APP_TIMEZONE:Asia/Kolkata}
   keep-alive:
     enabled: true
     interval-ms: 5000
     target-url: ${KEEP_ALIVE_URL:${RENDER_EXTERNAL_URL:http://localhost:8080}}
+  trading-bot:
+    mode: ${TRADING_MODE:PAPER}
+    enabled-on-startup: false
+    admin-username: ${BOT_ADMIN_USER:admin}
+    admin-email: ${BOT_ADMIN_EMAIL:admin@arbipulse.in}
+    admin-mobile: ${BOT_ADMIN_MOBILE:9999999999}
+    admin-password: ${BOT_ADMIN_PASS:ArbiPulse@2026}
+    jwt-secret: ${JWT_SECRET:ArbiPulse-2026-Super-Secure-HMAC-SHA256-Signing-Key-Change-In-Prod!}
+    jwt-expiration-seconds: ${JWT_EXPIRATION_SECONDS:86400}
+    wallet-balance-usd: 5.0
+    min-net-edge-usd: 0.25
+    min-diff-pct: 5.0
+    max-open-positions: 3
+    max-capital-per-trade-usd: 5.0
+    take-profit-pct: 45.0
+    max-loss-usd: 1.50
+    credentials:
+      delta-api-key: ${DELTA_API_KEY:}
+      delta-api-secret: ${DELTA_API_SECRET:}
+      bybit-api-key: ${BYBIT_API_KEY:}
+      bybit-api-secret: ${BYBIT_API_SECRET:}
+      shark-api-key: ${SHARK_API_KEY:}
+      shark-api-secret: ${SHARK_API_SECRET:}
+      coinswitch-api-key: ${COINSWITCH_API_KEY:}
+      coinswitch-api-secret: ${COINSWITCH_API_SECRET:}
   exchanges:
     delta:
       name: Delta Exchange India

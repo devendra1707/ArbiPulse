@@ -1,476 +1,773 @@
 <!DOCTYPE html>
 <html lang="en" xmlns:th="http://www.thymeleaf.org">
+
 <head>
-    <meta charset="UTF-8"/>
-    <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
-    <title th:text="${site.brandName() + ' · Options Cross Scanner · Delta · Bybit · Shark · CoinSwitch'}">ArbiPulse · Options Cross Scanner</title>
-    <link rel="stylesheet" th:href="@{/css/scanner.css}"/>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title th:text="${site.brandName() + ' · Options Cross Scanner · Delta · Bybit · Shark · CoinSwitch'}">ArbiPulse ·
+        Options Cross Scanner</title>
+    <link rel="stylesheet" th:href="@{/css/scanner.css}" />
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css">
 </head>
+
 <body>
 
-<!-- Fixed / Sticky Responsive Header -->
-<header class="top-navbar">
-    <div class="navbar-inner">
-        <div class="brand-group">
-            <div class="brand-logo">AP</div>
-            <div class="title-block">
-                <h1>
-                    <span th:text="${site.brandName()}">ArbiPulse</span>
-                    <span class="brand-tag">Options Cross Scanner</span>
-                </h1>
-                <p class="subtitle" th:text="${site.tagline()}">
-                    Delta Exchange India vs Bybit vs Shark Exchange vs CoinSwitch · Call+Put Hedge &amp; INR Parity
+    <!-- Fixed / Sticky Responsive Header -->
+    <header class="top-navbar">
+        <div class="navbar-inner">
+            <div class="brand-group">
+                <div class="brand-logo">AP</div>
+                <div class="title-block">
+                    <h1>
+                        <span th:text="${site.brandName()}">ArbiPulse</span>
+                        <span class="brand-tag">Options Cross Scanner</span>
+                    </h1>
+                    <p class="subtitle" th:text="${site.tagline()}">
+                        Delta Exchange India vs Bybit vs Shark Exchange vs CoinSwitch · Call+Put Hedge &amp; INR Parity
+                    </p>
+                </div>
+            </div>
+
+            <div class="exchange-links-bar">
+                <div class="exchange-pill-group" th:each="ex : ${snapshot.exchanges()}">
+                    <a th:href="${ex.url()}" target="_blank" rel="noopener noreferrer" class="exchange-pill"
+                        th:title="${ex.name() + ' (' + ex.dataMode() + ', ' + ex.latencyMs() + 'ms)'}">
+                        <span class="dot"></span>
+                        <span th:text="${ex.name()}">Exchange</span>
+                        <span class="ext-arrow">↗</span>
+                    </a>
+                    <a th:href="${ex.signupUrl()}" target="_blank" rel="noopener noreferrer" class="exchange-signup-btn"
+                        th:title="${'Create ' + ex.name() + ' account (Referral: ' + ex.referralCode() + ')'}">
+                        Create Account
+                    </a>
+                </div>
+            </div>
+        </div>
+    </header>
+
+    <div class="container">
+
+        <!-- Filter & Capital Controls -->
+        <div class="filter-bar">
+            <div class="filter-group">
+                <label for="assetFilter">Asset</label>
+                <select id="assetFilter">
+                    <option value="ALL" th:selected="${selectedAsset == 'ALL'}">BTC + ETH + XAUT</option>
+                    <option value="BTC" th:selected="${selectedAsset == 'BTC'}">BTC</option>
+                    <option value="ETH" th:selected="${selectedAsset == 'ETH'}">ETH</option>
+                    <option value="XAUT" th:selected="${selectedAsset == 'XAUT'}">XAUT</option>
+                </select>
+            </div>
+
+            <div class="filter-group">
+                <label for="expiryFilter">Expiry</label>
+                <select id="expiryFilter">
+                    <option value="ALL" th:selected="${selectedExpiry == 'ALL'}">All expiries</option>
+                    <option th:each="exp : ${snapshot.expiries()}" th:value="${exp}" th:text="${exp}"
+                        th:selected="${selectedExpiry == exp}">2026-12-18</option>
+                </select>
+            </div>
+
+            <div class="filter-group">
+                <label for="typeFilter">Type</label>
+                <select id="typeFilter">
+                    <option value="ALL" th:selected="${selectedType == 'ALL'}">Calls + Puts</option>
+                    <option value="CALL" th:selected="${selectedType == 'CALL'}">Calls</option>
+                    <option value="PUT" th:selected="${selectedType == 'PUT'}">Puts</option>
+                </select>
+            </div>
+
+            <div class="filter-group">
+                <label for="sortFilter">Sort</label>
+                <select id="sortFilter">
+                    <option value="diffUsd" th:selected="${selectedSort == 'diffUsd'}">Biggest diff $</option>
+                    <option value="diffPct" th:selected="${selectedSort == 'diffPct'}">Biggest diff %</option>
+                    <option value="netEdge" th:selected="${selectedSort == 'netEdge'}">Best net edge</option>
+                    <option value="strikeAsc" th:selected="${selectedSort == 'strikeAsc'}">Lowest strike</option>
+                    <option value="expiryAsc" th:selected="${selectedSort == 'expiryAsc'}">Nearest expiry</option>
+                </select>
+            </div>
+
+            <div class="filter-group">
+                <label for="minDiffUsd">Min diff ($)</label>
+                <input id="minDiffUsd" type="number" step="0.1" th:value="${minDiffUsd}" />
+            </div>
+
+            <div class="filter-group">
+                <label for="minDiffPct">Min diff (%)</label>
+                <input id="minDiffPct" type="number" step="0.1" th:value="${minDiffPct}" />
+            </div>
+
+            <div class="filter-group">
+                <label for="minPriceUsd">Min price ($)</label>
+                <input id="minPriceUsd" type="number" step="0.1" th:value="${minPriceUsd}" />
+            </div>
+
+            <div class="filter-group">
+                <label for="capitalUsd">Capital ($)</label>
+                <input id="capitalUsd" type="number" step="50" min="50" th:value="${capitalUsd}" />
+            </div>
+
+            <div class="filter-group">
+                <label for="slippagePct">Slippage (%)</label>
+                <input id="slippagePct" type="number" step="0.05" min="0" th:value="${slippagePct}" />
+            </div>
+
+            <div class="filter-group">
+                <label for="deltaInrRate">Delta 1$=₹</label>
+                <input id="deltaInrRate" type="number" step="0.1" min="1" th:value="${inrRates.delta()}" />
+            </div>
+
+            <div class="filter-group">
+                <label for="bybitInrRate">Bybit 1$=₹</label>
+                <input id="bybitInrRate" type="number" step="0.1" min="1" th:value="${inrRates.bybit()}" />
+            </div>
+
+            <div class="filter-group">
+                <label for="sharkInrRate">Shark 1$=₹</label>
+                <input id="sharkInrRate" type="number" step="0.1" min="1" th:value="${inrRates.shark()}" />
+            </div>
+
+            <div class="filter-group">
+                <label for="coinswitchInrRate">CoinSwitch 1$=₹</label>
+                <input id="coinswitchInrRate" type="number" step="0.1" min="1" th:value="${inrRates.coinswitch()}" />
+            </div>
+
+            <button id="pauseBtn" type="button" class="btn-pause">Pause</button>
+            <button id="refreshNowBtn" type="button" class="btn-refresh">Refresh Now</button>
+        </div>
+
+        <!-- KPI Cards -->
+        <div class="kpi-grid">
+            <div class="kpi-card">
+                <div class="kpi-label">Matched contracts</div>
+                <div class="kpi-value" id="kpiMatched" th:text="${snapshot.matchedContracts()}">578</div>
+            </div>
+            <div class="kpi-card">
+                <div class="kpi-label">Bybit dearer than Delta</div>
+                <div class="kpi-value" id="kpiDearer" th:text="${snapshot.dearerCount()}">18</div>
+            </div>
+            <div class="kpi-card">
+                <div class="kpi-label">Rows shown (filtered)</div>
+                <div class="kpi-value" id="kpiShown" th:text="${quotes.size()}">18</div>
+            </div>
+            <div class="kpi-card">
+                <div class="kpi-label">Best net edge (USD)</div>
+                <div class="kpi-value" id="kpiBestEdge"
+                    th:text="${#numbers.formatDecimal(snapshot.bestNetEdge(), 1, 2)}">30.37</div>
+            </div>
+            <div class="kpi-card">
+                <div class="kpi-label">Next refresh (1s auto)</div>
+                <div class="kpi-value" id="kpiRefresh" th:attr="data-refresh-sec=${snapshot.refreshIntervalSec()}"
+                    th:text="${snapshot.refreshIntervalSec() + 's'}">1s</div>
+            </div>
+        </div>
+
+        <!-- Low-Loss Execution Checklist -->
+        <div class="risk-checklist">
+            <div class="risk-step">
+                <strong>1. Trade Only SAFE ARB / LOCKED PROFIT</strong>
+                Skip any row marked AVOID; ensure Net Edge covers taker fees + slippage.
+            </div>
+            <div class="risk-step">
+                <strong>2. Match Exact Quantity Across Exchanges</strong>
+                Use the Qty Planner below so Buy Leg and Sell/Hedge Leg hold identical unit size.
+            </div>
+            <div class="risk-step">
+                <strong>3. Execute Call + Put Together (Delta-Neutral)</strong>
+                Taking both Call &amp; Put across exchanges locks spread profit regardless of market direction.
+            </div>
+            <div class="risk-step">
+                <strong>4. Keep 30% Margin Safety Buffer</strong>
+                Planner reserves 30% of Capital ($) to prevent liquidation during sudden volatility spikes.
+            </div>
+        </div>
+
+        <!-- Contract Counts & Live Status Strip -->
+        <div class="status-strip">
+            <div class="contract-badges">
+                <span class="contract-badge" th:each="entry : ${snapshot.contractCounts()}">
+                    <span class="dot"></span>
+                    <span th:text="${entry.key + ': ' + entry.value + ' contracts'}">Delta BTC: 858 contracts</span>
+                </span>
+            </div>
+            <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
+                <span id="keepAliveBadge" class="badge-live" title="5-second keep-alive ping active">Keep-Alive 5s:
+                    ALIVE</span>
+                <div id="updatedAtText"
+                    th:text="${'Updated ' + snapshot.updatedAtDisplay() + ' · ' + snapshot.sourceMode()}">
+                    Updated 12:20:58 PM
+                </div>
+            </div>
+        </div>
+
+        <!-- View Switcher -->
+        <div class="tabs-row">
+            <div class="tab-buttons">
+                <button type="button" class="tab-btn active" data-tab="all">Unified View</button>
+                <button type="button" class="tab-btn" data-tab="options">Options Cross Scanner</button>
+                <button type="button" class="tab-btn" data-tab="hedge">Call+Put Hedge &amp; Qty Planner</button>
+                <button type="button" class="tab-btn" data-tab="exchanges">All Exchanges Live Trading</button>
+                <button type="button" class="tab-btn" data-tab="bot">Auto-Trade Bot (Paper/Live)</button>
+            </div>
+        </div>
+
+        <!-- Options Cross Scanner Table -->
+        <div id="optionsSection">
+            <div class="table-card">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>Asset</th>
+                            <th>Expiry</th>
+                            <th class="num">Strike</th>
+                            <th>C/P</th>
+                            <th class="num">Delta bid</th>
+                            <th class="num">Delta ask</th>
+                            <th class="num">Bybit bid</th>
+                            <th class="num">Bybit ask</th>
+                            <th class="num">Shark bid</th>
+                            <th class="num">CoinSwitch bid</th>
+                            <th>Route</th>
+                            <th class="num">Buy / Sell Qty</th>
+                            <th class="num">Depth (Buy/Sell)</th>
+                            <th class="num">Max Safe Fill</th>
+                            <th class="num">Diff $</th>
+                            <th class="num">Diff %</th>
+                            <th class="num">Net ($)</th>
+                            <th class="num">Net (₹ INR)</th>
+                            <th>Risk</th>
+                        </tr>
+                    </thead>
+                    <tbody id="optionsTableBody">
+                        <tr th:each="q : ${quotes}">
+                            <td><strong th:text="${q.asset()}">BTC</strong></td>
+                            <td th:text="${q.expiry()}">2026-12-18</td>
+                            <td class="num" th:text="${#numbers.formatInteger(q.strike(), 1, 'COMMA')}">31,000</td>
+                            <td th:classappend="${q.type().name() == 'PUT' ? 'type-put' : 'type-call'}"
+                                th:text="${q.type().getLabel()}">Put</td>
+                            <td class="num" th:text="${#numbers.formatDecimal(q.deltaBid(), 1, 2)}">27.10</td>
+                            <td class="num" th:text="${#numbers.formatDecimal(q.deltaAsk(), 1, 2)}">35.80</td>
+                            <td class="num" th:text="${#numbers.formatDecimal(q.bybitBid(), 1, 2)}">75.00</td>
+                            <td class="num" th:text="${#numbers.formatDecimal(q.bybitAsk(), 1, 2)}">80.00</td>
+                            <td class="num" th:text="${#numbers.formatDecimal(q.sharkBid(), 1, 2)}">72.40</td>
+                            <td class="num" th:text="${#numbers.formatDecimal(q.coinswitchBid(), 1, 2)}">74.10</td>
+                            <td><span class="badge-exchange" th:text="${q.buyOn() + ' → ' + q.sellOn()}">Delta →
+                                    Bybit</span></td>
+                            <td class="num"><strong
+                                    th:text="${#numbers.formatDecimal(q.recommendedQty(), 1, 2) + ' units'}">19.55
+                                    units</strong></td>
+                            <td class="num"
+                                th:text="${#numbers.formatDecimal(q.deltaAskSize(), 1, 2) + ' / ' + #numbers.formatDecimal(q.bybitBidSize(), 1, 2)}">
+                                18.00 / 12.50</td>
+                            <td class="num"
+                                th:classappend="${q.safeFillQty() >= q.recommendedQty() ? 'diff-positive' : 'type-put'}"
+                                th:text="${#numbers.formatDecimal(q.safeFillQty(), 1, 2) + ' units'}">12.50 units</td>
+                            <td class="num diff-positive" th:text="${#numbers.formatDecimal(q.diffUsd(), 1, 2)}">39.20
+                            </td>
+                            <td class="num diff-positive" th:text="${#numbers.formatDecimal(q.diffPct(), 1, 2) + '%'}">
+                                109.50%</td>
+                            <td class="num" th:classappend="${q.netEdge() >= 0 ? 'diff-positive' : 'net-negative'}"
+                                th:text="${#numbers.formatDecimal(q.netEdge(), 1, 2)}">30.37</td>
+                            <td class="num" th:classappend="${q.netEdgeInr() >= 0 ? 'diff-positive' : 'net-negative'}"
+                                th:text="${'₹' + #numbers.formatDecimal(q.netEdgeInr(), 1, 'COMMA', 2, 'POINT')}">
+                                ₹2,750.00</td>
+                            <td>
+                                <span
+                                    th:classappend="${q.riskStatus() == 'SAFE_ARB' ? 'badge-safe' : ((q.riskStatus() == 'MARGINAL' || q.riskStatus() == 'LOW_LIQUIDITY') ? 'badge-marginal' : 'badge-avoid')}"
+                                    th:text="${#strings.replace(q.riskStatus(), '_', ' ')}">SAFE ARB</span>
+                            </td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+
+        <!-- Call+Put Locked-Profit Hedge & Cross-Exchange Quantity Planner -->
+        <div id="hedgeSection">
+            <div class="section-heading">
+                Call + Put Locked-Profit Hedge Matrix (Delta-Neutral Parity)
+                <span>Taking both Call &amp; Put across exchanges locks profit after fees &amp; slippage</span>
+            </div>
+            <div class="table-card">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>Asset</th>
+                            <th>Expiry</th>
+                            <th class="num">Strike</th>
+                            <th>Route</th>
+                            <th class="num">Call (Buy/Sell)</th>
+                            <th class="num">Put (Buy/Sell)</th>
+                            <th class="num">Pair Cost</th>
+                            <th class="num">Exact Qty (Units)</th>
+                            <th class="num">Gross Profit</th>
+                            <th class="num">Fees + Slip</th>
+                            <th class="num">Locked Net ($)</th>
+                            <th class="num">Locked Net (₹ INR)</th>
+                            <th class="num">ROI %</th>
+                            <th>Status</th>
+                        </tr>
+                    </thead>
+                    <tbody id="hedgeTableBody">
+                        <tr th:each="p : ${hedgePairs}">
+                            <td><strong th:text="${p.asset()}">BTC</strong></td>
+                            <td th:text="${p.expiry()}">2026-12-25</td>
+                            <td class="num" th:text="${#numbers.formatInteger(p.strike(), 1, 'COMMA')}">98,000</td>
+                            <td><span class="badge-exchange"
+                                    th:text="${p.buyExchange() + ' → ' + p.sellExchange()}">Delta → Bybit</span></td>
+                            <td class="num"
+                                th:text="${'$' + #numbers.formatDecimal(p.callBuyAsk(), 1, 2) + ' / $' + #numbers.formatDecimal(p.callSellBid(), 1, 2)}">
+                                $1,428.00 / $1,465.00</td>
+                            <td class="num"
+                                th:text="${'$' + #numbers.formatDecimal(p.putBuyAsk(), 1, 2) + ' / $' + #numbers.formatDecimal(p.putSellBid(), 1, 2)}">
+                                $3,005.00 / $3,042.00</td>
+                            <td class="num" th:text="${'$' + #numbers.formatDecimal(p.combinedCostPerUnit(), 1, 2)}">
+                                $4,433.00</td>
+                            <td class="num"><strong
+                                    th:text="${#numbers.formatDecimal(p.recommendedUnits(), 1, 4)}">0.1579</strong></td>
+                            <td class="num" th:text="${'$' + #numbers.formatDecimal(p.grossProfitUsd(), 1, 2)}">$11.68
+                            </td>
+                            <td class="num" th:text="${'$' + #numbers.formatDecimal(p.feesAndSlippageUsd(), 1, 2)}">
+                                $4.45</td>
+                            <td class="num"
+                                th:classappend="${p.lockedNetProfitUsd() > 0 ? 'diff-positive' : 'net-negative'}"
+                                th:text="${'$' + #numbers.formatDecimal(p.lockedNetProfitUsd(), 1, 2)}">$7.23</td>
+                            <td class="num"
+                                th:classappend="${p.lockedNetProfitInr() > 0 ? 'diff-positive' : 'net-negative'}"
+                                th:text="${'₹' + #numbers.formatDecimal(p.lockedNetProfitInr(), 1, 'COMMA', 2, 'POINT')}">
+                                ₹1,250.00</td>
+                            <td class="num"
+                                th:classappend="${p.lockedNetProfitUsd() > 0 ? 'diff-positive' : 'net-negative'}"
+                                th:text="${#numbers.formatDecimal(p.roiPct(), 1, 2) + '%'}">0.72%</td>
+                            <td>
+                                <span
+                                    th:classappend="${p.riskStatus() == 'LOCKED_PROFIT' ? 'badge-safe' : (p.riskStatus() == 'LOW_MARGIN' ? 'badge-marginal' : 'badge-avoid')}"
+                                    th:text="${#strings.replace(p.riskStatus(), '_', ' ')}">LOCKED PROFIT</span>
+                            </td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+
+            <div class="section-heading">
+                Cross-Exchange Exact Quantity Sizing (Price Difference Normalized)
+                <span>Equalized unit quantities across Delta, Bybit, Shark &amp; CoinSwitch based on your Capital
+                    ($)</span>
+            </div>
+            <div class="table-card">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>Asset</th>
+                            <th>Exchange</th>
+                            <th class="num">1$ Rate (₹)</th>
+                            <th class="num">Unit Price ($)</th>
+                            <th class="num">Unit Price (₹)</th>
+                            <th class="num">Diff vs Delta (%)</th>
+                            <th class="num">Capital ($)</th>
+                            <th class="num">Capital (₹ INR)</th>
+                            <th class="num">Exact Qty to Trade</th>
+                            <th class="num">Delta Lots (0.001)</th>
+                            <th>Hedge Role</th>
+                        </tr>
+                    </thead>
+                    <tbody id="qtyTableBody">
+                        <tr th:each="qp : ${quantityPlans}">
+                            <td><strong th:text="${qp.asset()}">BTC</strong></td>
+                            <td th:text="${qp.exchangeName()}">Delta Exchange India</td>
+                            <td class="num" th:text="${'₹' + #numbers.formatDecimal(qp.inrRate(), 1, 2)}">₹85.00</td>
+                            <td class="num"
+                                th:text="${'$' + #numbers.formatDecimal(qp.unitPriceUsd(), 1, 'COMMA', 2, 'POINT')}">
+                                $96,420.50</td>
+                            <td class="num"
+                                th:text="${'₹' + #numbers.formatDecimal(qp.unitPriceInr(), 1, 'COMMA', 0, 'POINT')}">
+                                ₹8,195,743</td>
+                            <td class="num"
+                                th:text="${(qp.priceDiffVsDeltaPct() >= 0 ? '+' : '') + #numbers.formatDecimal(qp.priceDiffVsDeltaPct(), 1, 2) + '%'}">
+                                +0.00%</td>
+                            <td class="num"
+                                th:text="${'$' + #numbers.formatDecimal(qp.allocatedCapitalUsd(), 1, 'COMMA', 2, 'POINT')}">
+                                $500.00</td>
+                            <td class="num"><strong
+                                    th:text="${'₹' + #numbers.formatDecimal(qp.allocatedCapitalInr(), 1, 'COMMA', 2, 'POINT')}">₹42,500.00</strong>
+                            </td>
+                            <td class="num"><strong
+                                    th:text="${#numbers.formatDecimal(qp.recommendedQty(), 1, 4) + ' ' + qp.asset()}">0.0052
+                                    BTC</strong></td>
+                            <td class="num" th:text="${qp.deltaLotsEquivalent() + ' lots'}">5 lots</td>
+                            <td>
+                                <span
+                                    th:classappend="${#strings.startsWith(qp.role(), 'BUY') ? 'badge-safe' : 'badge-exchange'}"
+                                    th:text="${qp.role()}">BUY / LONG LEG</span>
+                            </td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+
+        <!-- All Exchanges Live Trading Monitor -->
+        <div id="exchangesSection">
+            <div class="section-heading">
+                Live Exchange Trading Monitor — Futures, Perpetuals &amp; Spot (Delta · Bybit · Shark · CoinSwitch)
+                <span>Synchronized real-time Futures, Perps &amp; Spot prices, spread, funding &amp; direct trade
+                    links</span>
+            </div>
+            <div class="table-card">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>Contract / Pair</th>
+                            <th>Market Type</th>
+                            <th>Exchange</th>
+                            <th class="num">Spot / Mark</th>
+                            <th class="num">Bid</th>
+                            <th class="num">Ask</th>
+                            <th class="num">Spread %</th>
+                            <th class="num">24h %</th>
+                            <th class="num">24h Vol</th>
+                            <th class="num">Funding</th>
+                            <th>Status</th>
+                            <th>Trade</th>
+                        </tr>
+                    </thead>
+                    <tbody id="tickersTableBody">
+                        <tr th:each="t : ${snapshot.exchangeTickers()}">
+                            <td><strong th:text="${t.asset()}">BTC-PERP</strong></td>
+                            <td><span class="badge-exchange"
+                                    th:text="${#strings.replace(t.marketType(), '_', ' ')}">PERP FUTURE</span></td>
+                            <td th:text="${t.exchangeName()}">Delta Exchange India</td>
+                            <td class="num"><strong
+                                    th:text="${'$' + #numbers.formatDecimal(t.spotPrice(), 1, 'COMMA', 2, 'POINT')}">$96,420.50</strong>
+                            </td>
+                            <td class="num" th:text="${'$' + #numbers.formatDecimal(t.bid(), 1, 'COMMA', 2, 'POINT')}">
+                                $96,403.10</td>
+                            <td class="num" th:text="${'$' + #numbers.formatDecimal(t.ask(), 1, 'COMMA', 2, 'POINT')}">
+                                $96,437.90</td>
+                            <td class="num" th:text="${#numbers.formatDecimal(t.spreadPct(), 1, 3) + '%'}">0.036%</td>
+                            <td class="num" th:classappend="${t.change24hPct() >= 0 ? 'diff-positive' : 'net-negative'}"
+                                th:text="${(t.change24hPct() >= 0 ? '+' : '') + #numbers.formatDecimal(t.change24hPct(), 1, 2) + '%'}">
+                                +2.41%</td>
+                            <td class="num"
+                                th:text="${'$' + #numbers.formatDecimal(t.volume24hMillions(), 1, 1) + 'M'}">$142.6M
+                            </td>
+                            <td class="num" th:text="${#numbers.formatDecimal(t.fundingRatePct(), 1, 4) + '%'}">0.0102%
+                            </td>
+                            <td><span class="badge-live" th:text="${t.status()}">LIVE</span></td>
+                            <td>
+                                <a class="trade-link" th:href="${t.exchangeUrl()}" target="_blank"
+                                    rel="noopener noreferrer">Open ↗</a>
+                            </td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+
+        <!-- Auto-Trade Bot Control & Positions (Operator Login Required) -->
+        <div id="botSection">
+            <div class="section-heading">
+                Auto-Trade Execution Engine (Paper Testing &amp; Live API Keys)
+                <span>Public Scanner is open to all · Operator Login required only for Auto-Trading &amp; Security
+                    Audit</span>
+            </div>
+
+            <!-- Bot Operator JWT Auth Gate (Login / Create Account) -->
+            <div id="botLoginBox" class="bot-panel" th:classappend="${botAuthed ? 'hidden' : ''}">
+                <div class="bot-header">
+                    <div>
+                        <strong style="color:var(--text-primary);font-size:13.5px;">Operator JWT Authentication Required
+                            for Auto-Trade Bot</strong>
+                        <div style="color:var(--text-secondary);font-size:12px;margin-top:2px;">
+                            Login with Username, Mobile Number, or Email + Password — or Create a New Operator Account.
+                        </div>
+                    </div>
+                    <div class="tab-buttons">
+                        <button id="showLoginTabBtn" type="button" class="auth-tab-btn active">Login</button>
+                        <button id="showRegisterTabBtn" type="button" class="auth-tab-btn">Create Account</button>
+                    </div>
+                </div>
+
+                <!-- Login Form -->
+                <div id="botLoginForm" class="filter-bar" style="margin-bottom:8px;">
+                    <div class="filter-group" style="min-width:210px;">
+                        <label for="botLoginUser">Username / Mobile / Email</label>
+                        <input id="botLoginUser" type="text" placeholder="username or mobile or email"
+                            autocomplete="username" style="width:100%;" />
+                    </div>
+                    <div class="filter-group">
+                        <label for="botLoginPass">Password</label>
+                        <div class="password-wrap">
+                            <input id="botLoginPass" type="password" placeholder="Password"
+                                autocomplete="current-password" />
+                            <button type="button" class="toggle-pass-btn" data-target="botLoginPass"
+                                aria-label="Show password" title="Show / Hide password">
+                                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                    <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path>
+                                    <circle cx="12" cy="12" r="3"></circle>
+                                </svg>
+                            </button>
+                        </div>
+                    </div>
+                    <button id="botLoginBtn" type="button" class="btn-pause">Login (JWT)</button>
+                </div>
+
+                <!-- Create Account Form -->
+                <div id="botRegisterForm" class="filter-bar hidden" style="margin-bottom:8px;">
+                    <div class="filter-group">
+                        <label for="regName">Full Name</label>
+                        <input id="regName" type="text" placeholder="Full Name" />
+                    </div>
+                    <div class="filter-group">
+                        <label for="regUsername">Username</label>
+                        <input id="regUsername" type="text" placeholder="username" />
+                    </div>
+                    <div class="filter-group" style="min-width:190px;">
+                        <label for="regEmail">Email</label>
+                        <input id="regEmail" type="email" placeholder="name@gmail.com" style="width:100%;" />
+                    </div>
+                    <div class="filter-group">
+                        <label for="regMobile">Mobile Number (10 digits)</label>
+                        <input id="regMobile" type="tel" maxlength="10" inputmode="numeric" pattern="[6-9][0-9]{9}" placeholder="9876543210" />
+                    </div>
+                    <div class="filter-group">
+                        <label for="regPassword">Password (min 8 chars)</label>
+                        <div class="password-wrap">
+                            <input id="regPassword" type="password" placeholder="StrongPass@123"
+                                autocomplete="new-password" />
+                            <button type="button" class="toggle-pass-btn" data-target="regPassword"
+                                aria-label="Show password" title="Show / Hide password">
+                                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                    <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path>
+                                    <circle cx="12" cy="12" r="3"></circle>
+                                </svg>
+                            </button>
+                        </div>
+                    </div>
+                    <button id="botRegisterBtn" type="button" class="btn-success">Create Account</button>
+                </div>
+
+                <div id="botLoginError" style="color:var(--red);font-size:12px;"></div>
+            </div>
+
+            <div id="botControlPanel" class="bot-panel" th:classappend="${botAuthed ? '' : 'hidden'}">
+                <div class="bot-header">
+                    <div class="bot-controls">
+                        <span id="botOperatorBadge" class="badge-live" th:text="${'Operator: ' + botOperator}">Operator:
+                            admin</span>
+                        <span id="botStatusBadge"
+                            th:classappend="${botState.active() ? 'badge-safe' : 'badge-marginal'}"
+                            th:text="${botState.active() ? 'BOT ACTIVE' : 'BOT STOPPED'}">BOT STOPPED</span>
+                        <span id="botModeBadge" class="badge-exchange" th:text="${'MODE: ' + botState.mode()}">MODE:
+                            PAPER</span>
+                        <span id="botWalletBadge" class="badge-exchange"
+                            th:text="${'Wallet: $' + #numbers.formatDecimal(botState.walletBalanceUsd(), 1, 2) + ' (₹' + #numbers.formatDecimal(botState.walletBalanceInr(), 1, 2) + ')'}">
+                            Wallet: $10.00 (₹850.00)
+                        </span>
+                        <span id="botPnlBadge" class="badge-live"
+                            th:text="${'Realized PnL: $' + #numbers.formatDecimal(botState.totalRealizedPnlUsd(), 1, 2) + ' / ₹' + #numbers.formatDecimal(botState.totalRealizedPnlInr(), 1, 2)}">
+                            Realized PnL: $0.00 / ₹0.00
+                        </span>
+                    </div>
+
+                    <div class="bot-controls">
+                        <button id="botStartBtn" type="button" class="btn-success">Start Auto-Bot</button>
+                        <button id="botStopBtn" type="button" class="btn-danger">Stop (Kill-Switch)</button>
+                        <button id="botCloseAllBtn" type="button" class="btn-refresh">Close All Positions</button>
+                        <button id="botModePaperBtn" type="button" class="btn-refresh">Paper Mode</button>
+                        <button id="botModeLiveBtn" type="button" class="btn-refresh">Live Mode</button>
+                        <button id="botLogoutBtn" type="button" class="btn-danger">Logout</button>
+                    </div>
+                </div>
+
+                <div class="bot-status-msg" id="botLastMsg" th:text="${botState.lastActionMessage()}">
+                    Bot idle (Paper Mode ready)
+                </div>
+
+                <!-- Live Profit vs Loss Breakdown (Side-by-Side) -->
+                <div class="kpi-grid" style="margin-bottom:12px;">
+                    <div class="kpi-card">
+                        <div class="kpi-label">Total Profit (Wins)</div>
+                        <div class="kpi-value diff-positive" id="botGrossProfit">+$0.00 (₹0.00)</div>
+                    </div>
+                    <div class="kpi-card">
+                        <div class="kpi-label">Total Loss</div>
+                        <div class="kpi-value type-put" id="botGrossLoss">-$0.00 (₹0.00)</div>
+                    </div>
+                    <div class="kpi-card">
+                        <div class="kpi-label">Net Profit (Profit - Loss)</div>
+                        <div class="kpi-value" id="botNetPnl">$0.00 (₹0.00)</div>
+                    </div>
+                    <div class="kpi-card">
+                        <div class="kpi-label">Win Rate</div>
+                        <div class="kpi-value" id="botWinRate">0.0% (0W / 0L)</div>
+                    </div>
+                    <div class="kpi-card">
+                        <div class="kpi-label">Loss-Shield Filter</div>
+                        <div class="kpi-value" id="botLossShield" style="font-size:15px;">Min 5.0% · 0 Cooldown</div>
+                    </div>
+                </div>
+
+                <div class="contract-badges" style="margin-bottom:12px;">
+                    <span class="contract-badge" th:each="entry : ${botState.apiKeysConfigured()}">
+                        <span class="dot"
+                            th:style="${entry.value ? 'background:#22c55e' : 'background:#f59e0b'}"></span>
+                        <span
+                            th:text="${#strings.toUpperCase(entry.key) + ' API Key: ' + (entry.value ? 'CONFIGURED' : 'NOT SET (Use Env Var)')}">DELTA
+                            API Key: NOT SET</span>
+                    </span>
+                </div>
+
+                <div class="filter-bar" style="margin-bottom:12px;">
+                    <div class="filter-group">
+                        <label for="botWalletUsd">Wallet ($ min 1)</label>
+                        <input id="botWalletUsd" type="number" step="1" min="1"
+                            th:value="${botState.walletBalanceUsd()}" />
+                    </div>
+                    <div class="filter-group">
+                        <label for="botMaxCap">Max/Trade ($)</label>
+                        <input id="botMaxCap" type="number" step="1" min="1"
+                            th:value="${botState.maxCapitalPerTradeUsd()}" />
+                    </div>
+                    <div class="filter-group">
+                        <label for="botMinEdge">Min Net Edge ($)</label>
+                        <input id="botMinEdge" type="number" step="0.1" min="0"
+                            th:value="${botState.minNetEdgeUsd()}" />
+                    </div>
+                    <div class="filter-group">
+                        <label for="botTakeProfit">Take Profit (%)</label>
+                        <input id="botTakeProfit" type="number" step="5" min="5"
+                            th:value="${botState.takeProfitPct()}" />
+                    </div>
+                    <div class="filter-group">
+                        <label for="botMaxLoss">Max Loss ($)</label>
+                        <input id="botMaxLoss" type="number" step="0.5" min="0.25"
+                            th:value="${botState.maxLossUsd()}" />
+                    </div>
+                    <div class="filter-group">
+                        <label for="botMaxPos">Max Open Trades</label>
+                        <input id="botMaxPos" type="number" step="1" min="1"
+                            th:value="${botState.maxOpenPositions()}" />
+                    </div>
+                    <button id="botSaveCfgBtn" type="button" class="btn-refresh">Save Bot Config</button>
+                </div>
+
+                <div class="table-card" style="margin-bottom:10px;">
+                    <table>
+                        <thead>
+                            <tr>
+                                <th>Trade ID</th>
+                                <th>Mode</th>
+                                <th>Contract</th>
+                                <th>Route</th>
+                                <th class="num">Qty</th>
+                                <th class="num">Cost ($)</th>
+                                <th class="num">Target Profit ($)</th>
+                                <th class="num">PnL ($)</th>
+                                <th class="num">PnL (₹ INR)</th>
+                                <th>Status / Reason</th>
+                                <th>Time (IST)</th>
+                            </tr>
+                        </thead>
+                        <tbody id="botPositionsBody">
+                            <tr>
+                                <td colspan="11" style="text-align:center;color:#8c98ad;padding:16px;">
+                                    No auto-trades yet. Click "Start Auto-Bot" in Paper Mode to test automatic entry
+                                    &amp; profit booking (works from $5+ wallet).
+                                </td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+
+                <div class="bot-status-msg" id="botActivityLogBox" style="max-height:140px;overflow-y:auto;">
+                    <strong>Execution Audit Log (Auto Add &amp; Auto Close):</strong>
+                    <div id="botActivityLogList" style="margin-top:4px;font-family:monospace;font-size:11.5px;">
+                        Waiting for bot activity...
+                    </div>
+                </div>
+
+                <!-- Security Audit & Login/Logout History Table -->
+                <div class="section-heading" style="margin-top:14px;">
+                    Security Audit &amp; Login / Logout History (Database Persisted)
+                    <span>Tracks who logged in, logged out, failed attempts, IP address, and bot actions in IST</span>
+                </div>
+                <div class="table-card" style="margin-bottom:0;">
+                    <table>
+                        <thead>
+                            <tr>
+                                <th>Time (IST)</th>
+                                <th>Operator</th>
+                                <th>Event</th>
+                                <th>IP Address</th>
+                                <th>Location</th>
+                                <th>Details</th>
+                            </tr>
+                        </thead>
+                        <tbody id="auditLogsBody">
+                            <tr>
+                                <td colspan="6" style="text-align:center;color:#8c98ad;padding:14px;">
+                                    Loading security audit logs...
+                                </td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+
+    </div>
+
+    <!-- Production Footer -->
+    <footer class="site-footer">
+        <div class="footer-inner">
+            <div class="footer-col">
+                <h3 th:text="${site.brandName() + ' — Cross-Exchange Scanner'}">ArbiPulse</h3>
+                <p th:text="${site.tagline()}">Cross-Exchange Options, Futures &amp; INR Arbitrage Scanner</p>
+                <p style="margin-top:8px;">
+                    <strong>Location:</strong> <span th:text="${site.location()}">Mumbai, Maharashtra,
+                        India</span><br />
+                    <strong>Support:</strong> <a th:href="${'mailto:' + site.supportEmail()}"
+                        th:text="${site.supportEmail()}" style="color:#93b4ff;">support@arbipulse.in</a>
+                </p>
+            </div>
+
+            <div class="footer-col">
+                <h3>Create Exchange Account (Referral Links)</h3>
+                <div class="footer-links">
+                    <a th:each="ex : ${snapshot.exchanges()}" th:href="${ex.signupUrl()}" target="_blank"
+                        rel="noopener noreferrer"
+                        th:text="${ex.name() + ' — Create Account (Code: ' + ex.referralCode() + ') ↗'}">
+                        Delta Exchange — Create Account ↗
+                    </a>
+                </div>
+            </div>
+
+            <div class="footer-col">
+                <h3>Risk &amp; Market Disclaimer</h3>
+                <p>
+                    Options, futures, and crypto derivatives involve substantial risk. Always verify live orderbook
+                    depth,
+                    exchange withdrawal/settlement rules, and maintain at least a 30% margin buffer before executing
+                    cross-exchange legs.
                 </p>
             </div>
         </div>
 
-        <div class="exchange-links-bar">
-            <div class="exchange-pill-group" th:each="ex : ${snapshot.exchanges()}">
-                <a th:href="${ex.url()}"
-                   target="_blank"
-                   rel="noopener noreferrer"
-                   class="exchange-pill"
-                   th:title="${ex.name() + ' (' + ex.dataMode() + ', ' + ex.latencyMs() + 'ms)'}">
-                    <span class="dot"></span>
-                    <span th:text="${ex.name()}">Exchange</span>
-                    <span class="ext-arrow">↗</span>
-                </a>
-                <a th:href="${ex.signupUrl()}"
-                   target="_blank"
-                   rel="noopener noreferrer"
-                   class="exchange-signup-btn"
-                   th:title="${'Create ' + ex.name() + ' account (Referral: ' + ex.referralCode() + ')'}">
-                    Create Account
-                </a>
-            </div>
-        </div>
-    </div>
-</header>
-
-<div class="container">
-
-    <!-- Filter & Capital Controls -->
-    <div class="filter-bar">
-        <div class="filter-group">
-            <label for="assetFilter">Asset</label>
-            <select id="assetFilter">
-                <option value="ALL" th:selected="${selectedAsset == 'ALL'}">BTC + ETH + XAUT</option>
-                <option value="BTC" th:selected="${selectedAsset == 'BTC'}">BTC</option>
-                <option value="ETH" th:selected="${selectedAsset == 'ETH'}">ETH</option>
-                <option value="XAUT" th:selected="${selectedAsset == 'XAUT'}">XAUT</option>
-            </select>
-        </div>
-
-        <div class="filter-group">
-            <label for="expiryFilter">Expiry</label>
-            <select id="expiryFilter">
-                <option value="ALL" th:selected="${selectedExpiry == 'ALL'}">All expiries</option>
-                <option th:each="exp : ${snapshot.expiries()}"
-                        th:value="${exp}"
-                        th:text="${exp}"
-                        th:selected="${selectedExpiry == exp}">2026-12-18</option>
-            </select>
-        </div>
-
-        <div class="filter-group">
-            <label for="typeFilter">Type</label>
-            <select id="typeFilter">
-                <option value="ALL" th:selected="${selectedType == 'ALL'}">Calls + Puts</option>
-                <option value="CALL" th:selected="${selectedType == 'CALL'}">Calls</option>
-                <option value="PUT" th:selected="${selectedType == 'PUT'}">Puts</option>
-            </select>
-        </div>
-
-        <div class="filter-group">
-            <label for="sortFilter">Sort</label>
-            <select id="sortFilter">
-                <option value="diffUsd" th:selected="${selectedSort == 'diffUsd'}">Biggest diff $</option>
-                <option value="diffPct" th:selected="${selectedSort == 'diffPct'}">Biggest diff %</option>
-                <option value="netEdge" th:selected="${selectedSort == 'netEdge'}">Best net edge</option>
-                <option value="strikeAsc" th:selected="${selectedSort == 'strikeAsc'}">Lowest strike</option>
-                <option value="expiryAsc" th:selected="${selectedSort == 'expiryAsc'}">Nearest expiry</option>
-            </select>
-        </div>
-
-        <div class="filter-group">
-            <label for="minDiffUsd">Min diff ($)</label>
-            <input id="minDiffUsd" type="number" step="0.1" th:value="${minDiffUsd}"/>
-        </div>
-
-        <div class="filter-group">
-            <label for="minDiffPct">Min diff (%)</label>
-            <input id="minDiffPct" type="number" step="0.1" th:value="${minDiffPct}"/>
-        </div>
-
-        <div class="filter-group">
-            <label for="minPriceUsd">Min price ($)</label>
-            <input id="minPriceUsd" type="number" step="0.1" th:value="${minPriceUsd}"/>
-        </div>
-
-        <div class="filter-group">
-            <label for="capitalUsd">Capital ($)</label>
-            <input id="capitalUsd" type="number" step="50" min="50" th:value="${capitalUsd}"/>
-        </div>
-
-        <div class="filter-group">
-            <label for="slippagePct">Slippage (%)</label>
-            <input id="slippagePct" type="number" step="0.05" min="0" th:value="${slippagePct}"/>
-        </div>
-
-        <div class="filter-group">
-            <label for="deltaInrRate">Delta 1$=₹</label>
-            <input id="deltaInrRate" type="number" step="0.1" min="1" th:value="${inrRates.delta()}"/>
-        </div>
-
-        <div class="filter-group">
-            <label for="bybitInrRate">Bybit 1$=₹</label>
-            <input id="bybitInrRate" type="number" step="0.1" min="1" th:value="${inrRates.bybit()}"/>
-        </div>
-
-        <div class="filter-group">
-            <label for="sharkInrRate">Shark 1$=₹</label>
-            <input id="sharkInrRate" type="number" step="0.1" min="1" th:value="${inrRates.shark()}"/>
-        </div>
-
-        <div class="filter-group">
-            <label for="coinswitchInrRate">CoinSwitch 1$=₹</label>
-            <input id="coinswitchInrRate" type="number" step="0.1" min="1" th:value="${inrRates.coinswitch()}"/>
-        </div>
-
-        <button id="pauseBtn" type="button" class="btn-pause">Pause</button>
-        <button id="refreshNowBtn" type="button" class="btn-refresh">Refresh Now</button>
-    </div>
-
-    <!-- KPI Cards -->
-    <div class="kpi-grid">
-        <div class="kpi-card">
-            <div class="kpi-label">Matched contracts</div>
-            <div class="kpi-value" id="kpiMatched" th:text="${snapshot.matchedContracts()}">578</div>
-        </div>
-        <div class="kpi-card">
-            <div class="kpi-label">Bybit dearer than Delta</div>
-            <div class="kpi-value" id="kpiDearer" th:text="${snapshot.dearerCount()}">18</div>
-        </div>
-        <div class="kpi-card">
-            <div class="kpi-label">Rows shown (filtered)</div>
-            <div class="kpi-value" id="kpiShown" th:text="${quotes.size()}">18</div>
-        </div>
-        <div class="kpi-card">
-            <div class="kpi-label">Best net edge (USD)</div>
-            <div class="kpi-value" id="kpiBestEdge" th:text="${#numbers.formatDecimal(snapshot.bestNetEdge(), 1, 2)}">30.37</div>
-        </div>
-        <div class="kpi-card">
-            <div class="kpi-label">Next refresh (1m auto)</div>
-            <div class="kpi-value" id="kpiRefresh"
-                 th:attr="data-refresh-sec=${snapshot.refreshIntervalSec()}"
-                 th:text="${snapshot.refreshIntervalSec() + 's'}">60s</div>
-        </div>
-    </div>
-
-    <!-- Low-Loss Execution Checklist -->
-    <div class="risk-checklist">
-        <div class="risk-step">
-            <strong>1. Trade Only SAFE ARB / LOCKED PROFIT</strong>
-            Skip any row marked AVOID; ensure Net Edge covers taker fees + slippage.
-        </div>
-        <div class="risk-step">
-            <strong>2. Match Exact Quantity Across Exchanges</strong>
-            Use the Qty Planner below so Buy Leg and Sell/Hedge Leg hold identical unit size.
-        </div>
-        <div class="risk-step">
-            <strong>3. Execute Call + Put Together (Delta-Neutral)</strong>
-            Taking both Call &amp; Put across exchanges locks spread profit regardless of market direction.
-        </div>
-        <div class="risk-step">
-            <strong>4. Keep 30% Margin Safety Buffer</strong>
-            Planner reserves 30% of Capital ($) to prevent liquidation during sudden volatility spikes.
-        </div>
-    </div>
-
-    <!-- Contract Counts & Live Status Strip -->
-    <div class="status-strip">
-        <div class="contract-badges">
-            <span class="contract-badge" th:each="entry : ${snapshot.contractCounts()}">
-                <span class="dot"></span>
-                <span th:text="${entry.key + ': ' + entry.value + ' contracts'}">Delta BTC: 858 contracts</span>
+        <div class="footer-bottom">
+            <span>
+                &copy; <span th:text="${#dates.year(#dates.createNow())}">2026</span>
+                <strong th:text="${site.brandName()}">ArbiPulse</strong>. All rights reserved.
+            </span>
+            <span>
+                Operating Location: <span th:text="${site.location()}">Mumbai, Maharashtra, India</span> · IST
+                (UTC+05:30)
             </span>
         </div>
-        <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
-            <span id="keepAliveBadge" class="badge-live" title="5-second keep-alive ping active">Keep-Alive 5s: ALIVE</span>
-            <div id="updatedAtText" th:text="${'Updated ' + snapshot.updatedAtDisplay() + ' · ' + snapshot.sourceMode()}">
-                Updated 12:20:58 PM
-            </div>
-        </div>
-    </div>
+    </footer>
 
-    <!-- View Switcher -->
-    <div class="tabs-row">
-        <div class="tab-buttons">
-            <button type="button" class="tab-btn active" data-tab="all">Unified View</button>
-            <button type="button" class="tab-btn" data-tab="options">Options Cross Scanner</button>
-            <button type="button" class="tab-btn" data-tab="hedge">Call+Put Hedge &amp; Qty Planner</button>
-            <button type="button" class="tab-btn" data-tab="exchanges">All Exchanges Live Trading</button>
-        </div>
-    </div>
-
-    <!-- Options Cross Scanner Table -->
-    <div id="optionsSection">
-        <div class="table-card">
-            <table>
-                <thead>
-                <tr>
-                    <th>Asset</th>
-                    <th>Expiry</th>
-                    <th class="num">Strike</th>
-                    <th>C/P</th>
-                    <th class="num">Delta bid</th>
-                    <th class="num">Delta ask</th>
-                    <th class="num">Bybit bid</th>
-                    <th class="num">Bybit ask</th>
-                    <th class="num">Shark bid</th>
-                    <th class="num">CoinSwitch bid</th>
-                    <th>Route</th>
-                    <th class="num">Buy / Sell Qty</th>
-                    <th class="num">Depth (Buy/Sell)</th>
-                    <th class="num">Max Safe Fill</th>
-                    <th class="num">Diff $</th>
-                    <th class="num">Diff %</th>
-                    <th class="num">Net ($)</th>
-                    <th class="num">Net (₹ INR)</th>
-                    <th>Risk</th>
-                </tr>
-                </thead>
-                <tbody id="optionsTableBody">
-                <tr th:each="q : ${quotes}">
-                    <td><strong th:text="${q.asset()}">BTC</strong></td>
-                    <td th:text="${q.expiry()}">2026-12-18</td>
-                    <td class="num" th:text="${#numbers.formatInteger(q.strike(), 1, 'COMMA')}">31,000</td>
-                    <td th:classappend="${q.type().name() == 'PUT' ? 'type-put' : 'type-call'}"
-                        th:text="${q.type().getLabel()}">Put</td>
-                    <td class="num" th:text="${#numbers.formatDecimal(q.deltaBid(), 1, 2)}">27.10</td>
-                    <td class="num" th:text="${#numbers.formatDecimal(q.deltaAsk(), 1, 2)}">35.80</td>
-                    <td class="num" th:text="${#numbers.formatDecimal(q.bybitBid(), 1, 2)}">75.00</td>
-                    <td class="num" th:text="${#numbers.formatDecimal(q.bybitAsk(), 1, 2)}">80.00</td>
-                    <td class="num" th:text="${#numbers.formatDecimal(q.sharkBid(), 1, 2)}">72.40</td>
-                    <td class="num" th:text="${#numbers.formatDecimal(q.coinswitchBid(), 1, 2)}">74.10</td>
-                    <td><span class="badge-exchange" th:text="${q.buyOn() + ' → ' + q.sellOn()}">Delta → Bybit</span></td>
-                    <td class="num"><strong th:text="${#numbers.formatDecimal(q.recommendedQty(), 1, 2) + ' units'}">19.55 units</strong></td>
-                    <td class="num" th:text="${#numbers.formatDecimal(q.deltaAskSize(), 1, 2) + ' / ' + #numbers.formatDecimal(q.bybitBidSize(), 1, 2)}">18.00 / 12.50</td>
-                    <td class="num"
-                        th:classappend="${q.safeFillQty() >= q.recommendedQty() ? 'diff-positive' : 'type-put'}"
-                        th:text="${#numbers.formatDecimal(q.safeFillQty(), 1, 2) + ' units'}">12.50 units</td>
-                    <td class="num diff-positive" th:text="${#numbers.formatDecimal(q.diffUsd(), 1, 2)}">39.20</td>
-                    <td class="num diff-positive" th:text="${#numbers.formatDecimal(q.diffPct(), 1, 2) + '%'}">109.50%</td>
-                    <td class="num"
-                        th:classappend="${q.netEdge() >= 0 ? 'diff-positive' : 'net-negative'}"
-                        th:text="${#numbers.formatDecimal(q.netEdge(), 1, 2)}">30.37</td>
-                    <td class="num"
-                        th:classappend="${q.netEdgeInr() >= 0 ? 'diff-positive' : 'net-negative'}"
-                        th:text="${'₹' + #numbers.formatDecimal(q.netEdgeInr(), 1, 'COMMA', 2, 'POINT')}">₹2,750.00</td>
-                    <td>
-                        <span th:classappend="${q.riskStatus() == 'SAFE_ARB' ? 'badge-safe' : ((q.riskStatus() == 'MARGINAL' || q.riskStatus() == 'LOW_LIQUIDITY') ? 'badge-marginal' : 'badge-avoid')}"
-                              th:text="${#strings.replace(q.riskStatus(), '_', ' ')}">SAFE ARB</span>
-                    </td>
-                </tr>
-                </tbody>
-            </table>
-        </div>
-    </div>
-
-    <!-- Call+Put Locked-Profit Hedge & Cross-Exchange Quantity Planner -->
-    <div id="hedgeSection">
-        <div class="section-heading">
-            Call + Put Locked-Profit Hedge Matrix (Delta-Neutral Parity)
-            <span>Taking both Call &amp; Put across exchanges locks profit after fees &amp; slippage</span>
-        </div>
-        <div class="table-card">
-            <table>
-                <thead>
-                <tr>
-                    <th>Asset</th>
-                    <th>Expiry</th>
-                    <th class="num">Strike</th>
-                    <th>Route</th>
-                    <th class="num">Call (Buy/Sell)</th>
-                    <th class="num">Put (Buy/Sell)</th>
-                    <th class="num">Pair Cost</th>
-                    <th class="num">Exact Qty (Units)</th>
-                    <th class="num">Gross Profit</th>
-                    <th class="num">Fees + Slip</th>
-                    <th class="num">Locked Net ($)</th>
-                    <th class="num">Locked Net (₹ INR)</th>
-                    <th class="num">ROI %</th>
-                    <th>Status</th>
-                </tr>
-                </thead>
-                <tbody id="hedgeTableBody">
-                <tr th:each="p : ${hedgePairs}">
-                    <td><strong th:text="${p.asset()}">BTC</strong></td>
-                    <td th:text="${p.expiry()}">2026-12-25</td>
-                    <td class="num" th:text="${#numbers.formatInteger(p.strike(), 1, 'COMMA')}">98,000</td>
-                    <td><span class="badge-exchange" th:text="${p.buyExchange() + ' → ' + p.sellExchange()}">Delta → Bybit</span></td>
-                    <td class="num" th:text="${'$' + #numbers.formatDecimal(p.callBuyAsk(), 1, 2) + ' / $' + #numbers.formatDecimal(p.callSellBid(), 1, 2)}">$1,428.00 / $1,465.00</td>
-                    <td class="num" th:text="${'$' + #numbers.formatDecimal(p.putBuyAsk(), 1, 2) + ' / $' + #numbers.formatDecimal(p.putSellBid(), 1, 2)}">$3,005.00 / $3,042.00</td>
-                    <td class="num" th:text="${'$' + #numbers.formatDecimal(p.combinedCostPerUnit(), 1, 2)}">$4,433.00</td>
-                    <td class="num"><strong th:text="${#numbers.formatDecimal(p.recommendedUnits(), 1, 4)}">0.1579</strong></td>
-                    <td class="num" th:text="${'$' + #numbers.formatDecimal(p.grossProfitUsd(), 1, 2)}">$11.68</td>
-                    <td class="num" th:text="${'$' + #numbers.formatDecimal(p.feesAndSlippageUsd(), 1, 2)}">$4.45</td>
-                    <td class="num"
-                        th:classappend="${p.lockedNetProfitUsd() > 0 ? 'diff-positive' : 'net-negative'}"
-                        th:text="${'$' + #numbers.formatDecimal(p.lockedNetProfitUsd(), 1, 2)}">$7.23</td>
-                    <td class="num"
-                        th:classappend="${p.lockedNetProfitInr() > 0 ? 'diff-positive' : 'net-negative'}"
-                        th:text="${'₹' + #numbers.formatDecimal(p.lockedNetProfitInr(), 1, 'COMMA', 2, 'POINT')}">₹1,250.00</td>
-                    <td class="num"
-                        th:classappend="${p.lockedNetProfitUsd() > 0 ? 'diff-positive' : 'net-negative'}"
-                        th:text="${#numbers.formatDecimal(p.roiPct(), 1, 2) + '%'}">0.72%</td>
-                    <td>
-                        <span th:classappend="${p.riskStatus() == 'LOCKED_PROFIT' ? 'badge-safe' : (p.riskStatus() == 'LOW_MARGIN' ? 'badge-marginal' : 'badge-avoid')}"
-                              th:text="${#strings.replace(p.riskStatus(), '_', ' ')}">LOCKED PROFIT</span>
-                    </td>
-                </tr>
-                </tbody>
-            </table>
-        </div>
-
-        <div class="section-heading">
-            Cross-Exchange Exact Quantity Sizing (Price Difference Normalized)
-            <span>Equalized unit quantities across Delta, Bybit, Shark &amp; CoinSwitch based on your Capital ($)</span>
-        </div>
-        <div class="table-card">
-            <table>
-                <thead>
-                <tr>
-                    <th>Asset</th>
-                    <th>Exchange</th>
-                    <th class="num">1$ Rate (₹)</th>
-                    <th class="num">Unit Price ($)</th>
-                    <th class="num">Unit Price (₹)</th>
-                    <th class="num">Diff vs Delta (%)</th>
-                    <th class="num">Capital ($)</th>
-                    <th class="num">Capital (₹ INR)</th>
-                    <th class="num">Exact Qty to Trade</th>
-                    <th class="num">Delta Lots (0.001)</th>
-                    <th>Hedge Role</th>
-                </tr>
-                </thead>
-                <tbody id="qtyTableBody">
-                <tr th:each="qp : ${quantityPlans}">
-                    <td><strong th:text="${qp.asset()}">BTC</strong></td>
-                    <td th:text="${qp.exchangeName()}">Delta Exchange India</td>
-                    <td class="num" th:text="${'₹' + #numbers.formatDecimal(qp.inrRate(), 1, 2)}">₹85.00</td>
-                    <td class="num" th:text="${'$' + #numbers.formatDecimal(qp.unitPriceUsd(), 1, 'COMMA', 2, 'POINT')}">$96,420.50</td>
-                    <td class="num" th:text="${'₹' + #numbers.formatDecimal(qp.unitPriceInr(), 1, 'COMMA', 0, 'POINT')}">₹8,195,743</td>
-                    <td class="num" th:text="${(qp.priceDiffVsDeltaPct() >= 0 ? '+' : '') + #numbers.formatDecimal(qp.priceDiffVsDeltaPct(), 1, 2) + '%'}">+0.00%</td>
-                    <td class="num" th:text="${'$' + #numbers.formatDecimal(qp.allocatedCapitalUsd(), 1, 'COMMA', 2, 'POINT')}">$500.00</td>
-                    <td class="num"><strong th:text="${'₹' + #numbers.formatDecimal(qp.allocatedCapitalInr(), 1, 'COMMA', 2, 'POINT')}">₹42,500.00</strong></td>
-                    <td class="num"><strong th:text="${#numbers.formatDecimal(qp.recommendedQty(), 1, 4) + ' ' + qp.asset()}">0.0052 BTC</strong></td>
-                    <td class="num" th:text="${qp.deltaLotsEquivalent() + ' lots'}">5 lots</td>
-                    <td>
-                        <span th:classappend="${#strings.startsWith(qp.role(), 'BUY') ? 'badge-safe' : 'badge-exchange'}"
-                              th:text="${qp.role()}">BUY / LONG LEG</span>
-                    </td>
-                </tr>
-                </tbody>
-            </table>
-        </div>
-    </div>
-
-    <!-- All Exchanges Live Trading Monitor -->
-    <div id="exchangesSection">
-        <div class="section-heading">
-            Live Exchange Trading Monitor — Futures, Perpetuals &amp; Spot (Delta · Bybit · Shark · CoinSwitch)
-            <span>Synchronized real-time Futures, Perps &amp; Spot prices, spread, funding &amp; direct trade links</span>
-        </div>
-        <div class="table-card">
-            <table>
-                <thead>
-                <tr>
-                    <th>Contract / Pair</th>
-                    <th>Market Type</th>
-                    <th>Exchange</th>
-                    <th class="num">Spot / Mark</th>
-                    <th class="num">Bid</th>
-                    <th class="num">Ask</th>
-                    <th class="num">Spread %</th>
-                    <th class="num">24h %</th>
-                    <th class="num">24h Vol</th>
-                    <th class="num">Funding</th>
-                    <th>Status</th>
-                    <th>Trade</th>
-                </tr>
-                </thead>
-                <tbody id="tickersTableBody">
-                <tr th:each="t : ${snapshot.exchangeTickers()}">
-                    <td><strong th:text="${t.asset()}">BTC-PERP</strong></td>
-                    <td><span class="badge-exchange" th:text="${#strings.replace(t.marketType(), '_', ' ')}">PERP FUTURE</span></td>
-                    <td th:text="${t.exchangeName()}">Delta Exchange India</td>
-                    <td class="num"><strong th:text="${'$' + #numbers.formatDecimal(t.spotPrice(), 1, 'COMMA', 2, 'POINT')}">$96,420.50</strong></td>
-                    <td class="num" th:text="${'$' + #numbers.formatDecimal(t.bid(), 1, 'COMMA', 2, 'POINT')}">$96,403.10</td>
-                    <td class="num" th:text="${'$' + #numbers.formatDecimal(t.ask(), 1, 'COMMA', 2, 'POINT')}">$96,437.90</td>
-                    <td class="num" th:text="${#numbers.formatDecimal(t.spreadPct(), 1, 3) + '%'}">0.036%</td>
-                    <td class="num"
-                        th:classappend="${t.change24hPct() >= 0 ? 'diff-positive' : 'net-negative'}"
-                        th:text="${(t.change24hPct() >= 0 ? '+' : '') + #numbers.formatDecimal(t.change24hPct(), 1, 2) + '%'}">+2.41%</td>
-                    <td class="num" th:text="${'$' + #numbers.formatDecimal(t.volume24hMillions(), 1, 1) + 'M'}">$142.6M</td>
-                    <td class="num" th:text="${#numbers.formatDecimal(t.fundingRatePct(), 1, 4) + '%'}">0.0102%</td>
-                    <td><span class="badge-live" th:text="${t.status()}">LIVE</span></td>
-                    <td>
-                        <a class="trade-link" th:href="${t.exchangeUrl()}" target="_blank" rel="noopener noreferrer">Open ↗</a>
-                    </td>
-                </tr>
-                </tbody>
-            </table>
-        </div>
-    </div>
-
-</div>
-
-<!-- Production Footer -->
-<footer class="site-footer">
-    <div class="footer-inner">
-        <div class="footer-col">
-            <h3 th:text="${site.brandName() + ' — Cross-Exchange Scanner'}">ArbiPulse</h3>
-            <p th:text="${site.tagline()}">Cross-Exchange Options, Futures &amp; INR Arbitrage Scanner</p>
-            <p style="margin-top:8px;">
-                <strong>Location:</strong> <span th:text="${site.location()}">Mumbai, Maharashtra, India</span><br/>
-                <strong>Support:</strong> <a th:href="${'mailto:' + site.supportEmail()}" th:text="${site.supportEmail()}" style="color:#93b4ff;">support@arbipulse.in</a>
-            </p>
-        </div>
-
-        <div class="footer-col">
-            <h3>Create Exchange Account (Referral Links)</h3>
-            <div class="footer-links">
-                <a th:each="ex : ${snapshot.exchanges()}"
-                   th:href="${ex.signupUrl()}"
-                   target="_blank"
-                   rel="noopener noreferrer"
-                   th:text="${ex.name() + ' — Create Account (Code: ' + ex.referralCode() + ') ↗'}">
-                    Delta Exchange — Create Account ↗
-                </a>
-            </div>
-        </div>
-
-        <div class="footer-col">
-            <h3>Risk &amp; Market Disclaimer</h3>
-            <p>
-                Options, futures, and crypto derivatives involve substantial risk. Always verify live orderbook depth,
-                exchange withdrawal/settlement rules, and maintain at least a 30% margin buffer before executing cross-exchange legs.
-            </p>
-        </div>
-    </div>
-
-    <div class="footer-bottom">
-        <span>
-            &copy; <span th:text="${#dates.year(#dates.createNow())}">2026</span>
-            <strong th:text="${site.brandName()}">ArbiPulse</strong>. All rights reserved.
-        </span>
-        <span>
-            Operating Location: <span th:text="${site.location()}">Mumbai, Maharashtra, India</span> · IST (UTC+05:30)
-        </span>
-    </div>
-</footer>
-
-<script th:src="@{/js/scanner.js}"></script>
+    <script th:src="@{/js/scanner.js}"></script>
 </body>
+
 </html>

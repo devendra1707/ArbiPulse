@@ -149,8 +149,13 @@ public class ExchangeFeedClient {
         Map<OptionContractKey, LiveOptionPrice> options = new HashMap<>();
         Map<String, Integer> counts = new HashMap<>();
 
-        // Fetch linear perpetuals for BTC, ETH, XAUT
-        Optional<JsonNode> linearRoot = getJson(cfg.apiBase() + "/market/tickers?category=linear");
+        // Fetch linear perpetuals for BTC, ETH, XAUT (with bytick.com fallback for US/Render IPs)
+        String baseUrl = cfg.apiBase();
+        Optional<JsonNode> linearRoot = getJson(baseUrl + "/market/tickers?category=linear");
+        if (linearRoot.isEmpty() || linearRoot.get().path("retCode").asInt(-1) != 0) {
+            baseUrl = "https://api.bytick.com/v5";
+            linearRoot = getJson(baseUrl + "/market/tickers?category=linear");
+        }
         if (linearRoot.isPresent() && linearRoot.get().path("retCode").asInt(-1) == 0) {
             for (JsonNode item : linearRoot.get().path("result").path("list")) {
                 String symbol = item.path("symbol").asText("");
@@ -176,7 +181,7 @@ public class ExchangeFeedClient {
 
         // Fetch Bybit options for BTC and ETH
         for (String baseCoin : new String[]{"BTC", "ETH"}) {
-            Optional<JsonNode> optRoot = getJson(cfg.apiBase() + "/market/tickers?category=option&baseCoin=" + baseCoin);
+            Optional<JsonNode> optRoot = getJson(baseUrl + "/market/tickers?category=option&baseCoin=" + baseCoin);
             if (optRoot.isPresent() && optRoot.get().path("retCode").asInt(-1) == 0) {
                 JsonNode list = optRoot.get().path("result").path("list");
                 counts.put(baseCoin, list.size());
@@ -205,6 +210,36 @@ public class ExchangeFeedClient {
         long latency = System.currentTimeMillis() - start;
         boolean live = !tickers.isEmpty() || !options.isEmpty();
         return new ExchangeDataBundle(live, latency, tickers, options, counts);
+    }
+
+    public Map<OptionContractKey, LiveOptionPrice> fetchDeribitOptions() {
+        Map<OptionContractKey, LiveOptionPrice> options = new HashMap<>();
+        for (String currency : new String[]{"BTC", "ETH"}) {
+            Optional<JsonNode> root = getJson(
+                    "https://www.deribit.com/api/v2/public/get_book_summary_by_currency?currency=" + currency + "&kind=option"
+            );
+            if (root.isEmpty() || !root.get().has("result")) continue;
+            for (JsonNode item : root.get().get("result")) {
+                String instrument = item.path("instrument_name").asText("");
+                OptionContractKey key = parseBybitOptionSymbol(instrument);
+                if (key == null) continue;
+                double underlying = item.path("underlying_price").asDouble(0.0);
+                if (underlying <= 0) continue;
+                double bidUsd = item.path("bid_price").asDouble(0.0) * underlying;
+                double askUsd = item.path("ask_price").asDouble(0.0) * underlying;
+                double markUsd = item.path("mark_price").asDouble(0.0) * underlying;
+                if (bidUsd > 0 || askUsd > 0) {
+                    options.put(key, new LiveOptionPrice(
+                            bidUsd > 0 ? bidUsd : Math.max(0.01, markUsd * 0.95),
+                            askUsd > 0 ? askUsd : Math.max(bidUsd + 0.1, markUsd * 1.05),
+                            markUsd,
+                            item.path("volume").asDouble(5.0),
+                            item.path("volume").asDouble(5.0)
+                    ));
+                }
+            }
+        }
+        return options;
     }
 
     public ExchangeDataBundle probeExchange(String exchangeKey, String path) {

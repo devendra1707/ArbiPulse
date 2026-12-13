@@ -4,6 +4,9 @@
     let countdown = 60;
     let activeTab = "all";
     let customInrOverride = false;
+    let botJwtToken = null;
+
+    const authHeaders = () => (botJwtToken ? { Authorization: `Bearer ${botJwtToken}` } : {});
 
     const el = (id) => document.getElementById(id);
 
@@ -202,6 +205,275 @@
         el("optionsSection").classList.toggle("hidden", !showAll && tab !== "options");
         el("hedgeSection").classList.toggle("hidden", !showAll && tab !== "hedge");
         el("exchangesSection").classList.toggle("hidden", !showAll && tab !== "exchanges");
+        if (el("botSection")) {
+            el("botSection").classList.toggle("hidden", !showAll && tab !== "bot");
+        }
+    }
+
+    async function fetchBotState() {
+        try {
+            const authRes = await fetch("/api/v1/scanner/bot/auth/status", {
+                cache: "no-store",
+                headers: authHeaders()
+            });
+            if (!authRes.ok) return;
+            const auth = await authRes.json();
+            const authed = Boolean(auth.authenticated);
+            if (el("botLoginBox")) el("botLoginBox").classList.toggle("hidden", authed);
+            if (el("botControlPanel")) el("botControlPanel").classList.toggle("hidden", !authed);
+            if (!authed) return;
+
+            if (el("botOperatorBadge")) {
+                el("botOperatorBadge").textContent = `Operator: ${auth.username}`;
+            }
+            const [stateRes, auditRes] = await Promise.all([
+                fetch("/api/v1/scanner/bot/state", { cache: "no-store", headers: authHeaders() }),
+                fetch("/api/v1/scanner/audit/logs", { cache: "no-store", headers: authHeaders() })
+            ]);
+            if (stateRes.ok) renderBotState(await stateRes.json());
+            if (auditRes.ok) renderAuditLogs(await auditRes.json());
+        } catch (e) { }
+    }
+
+    function renderAuditLogs(logs) {
+        const tbody = el("auditLogsBody");
+        if (!tbody) return;
+        if (!logs || logs.length === 0) {
+            tbody.innerHTML = `<tr><td colspan="6" style="text-align:center;color:#8c98ad;padding:14px;">No audit events recorded yet.</td></tr>`;
+            return;
+        }
+        tbody.innerHTML = logs.map((l) => {
+            const evClass = l.eventType.includes("FAIL") || l.eventType.includes("LOCK") || l.eventType.includes("STOP")
+                ? "badge-avoid"
+                : (l.eventType.includes("LOGIN_SUCCESS") || l.eventType.includes("START") ? "badge-safe" : "badge-exchange");
+            return `<tr>
+                <td>${l.timestampIst}</td>
+                <td><strong>${l.username}</strong></td>
+                <td><span class="${evClass}">${l.eventType}</span></td>
+                <td>${l.ipAddress}</td>
+                <td>${l.location || "Unknown"}</td>
+                <td>${l.details}</td>
+            </tr>`;
+        }).join("");
+    }
+
+    function renderBotState(state) {
+        if (!state || !el("botStatusBadge")) return;
+        const badge = el("botStatusBadge");
+        badge.textContent = state.active ? "BOT ACTIVE" : "BOT STOPPED";
+        badge.className = state.active ? "badge-safe" : "badge-marginal";
+        el("botModeBadge").textContent = `MODE: ${state.mode}`;
+        if (el("botWalletBadge")) {
+            el("botWalletBadge").textContent = `Wallet: $${fmtNum(state.walletBalanceUsd)} (₹${fmtNum(state.walletBalanceInr)})`;
+        }
+        el("botPnlBadge").textContent =
+            `Realized PnL: $${fmtNum(state.totalRealizedPnlUsd)} / ₹${fmtNum(state.totalRealizedPnlInr)} (W:${state.winCount} L:${state.lossCount})`;
+        if (el("botGrossProfit")) {
+            el("botGrossProfit").textContent = `+$${fmtNum(state.totalGrossProfitUsd)} (₹${fmtNum(state.totalGrossProfitInr)})`;
+        }
+        if (el("botGrossLoss")) {
+            el("botGrossLoss").textContent = `-$${fmtNum(state.totalGrossLossUsd)} (₹${fmtNum(state.totalGrossLossInr)})`;
+        }
+        if (el("botNetPnl")) {
+            const netEl = el("botNetPnl");
+            netEl.textContent = `$${fmtNum(state.totalRealizedPnlUsd)} (₹${fmtNum(state.totalRealizedPnlInr)})`;
+            netEl.className = `kpi-value ${state.totalRealizedPnlUsd >= 0 ? "diff-positive" : "type-put"}`;
+        }
+        if (el("botWinRate")) {
+            el("botWinRate").textContent = `${fmtNum(state.winRatePct, 1)}% (${state.winCount}W / ${state.lossCount}L)`;
+        }
+        if (el("botLossShield")) {
+            el("botLossShield").textContent = `Min ${fmtNum(state.effectiveMinDiffPct, 1)}% · ${state.lossCooldownCount} Cooldown`;
+        }
+        el("botLastMsg").textContent = state.lastActionMessage || "";
+
+        if (el("botActivityLogList") && state.activityLog && state.activityLog.length > 0) {
+            el("botActivityLogList").innerHTML = state.activityLog
+                .map((line) => `<div>${line}</div>`)
+                .join("");
+        }
+
+        const all = [...(state.openPositions || []), ...(state.closedPositions || [])];
+        const tbody = el("botPositionsBody");
+        if (all.length === 0) {
+            tbody.innerHTML = `<tr><td colspan="11" style="text-align:center;color:#8c98ad;padding:16px;">No auto-trades yet. Click "Start Auto-Bot" in Paper Mode to test automatic entry & profit booking (works from $5+ wallet).</td></tr>`;
+            return;
+        }
+        tbody.innerHTML = all.map((p) => {
+            const pnlClass = p.unrealizedPnlUsd >= 0 ? "diff-positive" : "net-negative";
+            const statusBadge = p.status === "OPEN"
+                ? `<span class="badge-live">OPEN</span>`
+                : `<span class="badge-safe">${p.closeReason || "CLOSED"}</span>`;
+            const ts = p.status === "OPEN" ? p.openedAt : p.closedAt;
+            return `<tr>
+                <td><strong>#${p.id}</strong></td>
+                <td><span class="badge-exchange">${p.mode}</span></td>
+                <td>${p.asset} ${p.expiry} ${fmtInt(p.strike)} ${p.type}</td>
+                <td>${p.buyExchange} → ${p.sellExchange}</td>
+                <td class="num">${fmtNum(p.qty, 4)}</td>
+                <td class="num">$${fmtNum(p.entryCostUsd)}</td>
+                <td class="num diff-positive">+$${fmtNum(p.targetProfitUsd)}</td>
+                <td class="num ${pnlClass}">$${fmtNum(p.unrealizedPnlUsd)}</td>
+                <td class="num ${pnlClass}">₹${fmtNum(p.unrealizedPnlInr)}</td>
+                <td>${statusBadge}</td>
+                <td>${ts}</td>
+            </tr>`;
+        }).join("");
+    }
+
+    function setupBotListeners() {
+        const postBot = async (url) => {
+            const res = await fetch(url, { method: "POST", headers: authHeaders() });
+            if (res.status === 401) {
+                botJwtToken = null;
+                fetchBotState();
+                return;
+            }
+            if (res.ok) {
+                renderBotState(await res.json());
+                const auditRes = await fetch("/api/v1/scanner/audit/logs", {
+                    cache: "no-store",
+                    headers: authHeaders()
+                });
+                if (auditRes.ok) renderAuditLogs(await auditRes.json());
+            }
+        };
+        if (el("showLoginTabBtn") && el("showRegisterTabBtn")) {
+            el("showLoginTabBtn").addEventListener("click", () => {
+                el("showLoginTabBtn").classList.add("active");
+                el("showRegisterTabBtn").classList.remove("active");
+                el("botLoginForm").classList.remove("hidden");
+                el("botRegisterForm").classList.add("hidden");
+                el("botLoginError").textContent = "";
+            });
+            el("showRegisterTabBtn").addEventListener("click", () => {
+                el("showRegisterTabBtn").classList.add("active");
+                el("showLoginTabBtn").classList.remove("active");
+                el("botRegisterForm").classList.remove("hidden");
+                el("botLoginForm").classList.add("hidden");
+                el("botLoginError").textContent = "";
+            });
+        }
+        if (el("regMobile")) {
+            el("regMobile").addEventListener("input", () => {
+                el("regMobile").value = el("regMobile").value.replace(/\D/g, "").slice(0, 10);
+            });
+        }
+        if (el("botRegisterBtn")) {
+            el("botRegisterBtn").addEventListener("click", async () => {
+                el("botLoginError").textContent = "";
+                const mobile = el("regMobile").value.replace(/\D/g, "");
+                if (mobile.length !== 10) {
+                    el("botLoginError").textContent = "Mobile number must be exactly 10 digits";
+                    return;
+                }
+                const res = await fetch("/api/v1/scanner/bot/auth/register", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+                    body: new URLSearchParams({
+                        name: el("regName") ? el("regName").value.trim() : "",
+                        username: el("regUsername").value.trim(),
+                        email: el("regEmail").value.trim(),
+                        mobileNumber: el("regMobile").value.trim(),
+                        password: el("regPassword").value
+                    })
+                });
+                const data = await res.json();
+                if (!res.ok || !data.authenticated) {
+                    el("botLoginError").textContent = data.message || "Account creation failed";
+                    return;
+                }
+                botJwtToken = data.token || null;
+                el("regPassword").value = "";
+                await fetchBotState();
+            });
+        }
+        if (el("botLoginBtn")) {
+            el("botLoginBtn").addEventListener("click", async () => {
+                const id = el("botLoginUser").value.trim();
+                const p = el("botLoginPass").value;
+                el("botLoginError").textContent = "";
+                const res = await fetch("/api/v1/scanner/bot/auth/login", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+                    body: new URLSearchParams({ identifier: id, password: p })
+                });
+                const data = await res.json();
+                if (!res.ok || !data.authenticated) {
+                    el("botLoginError").textContent = data.message || "Login failed";
+                    return;
+                }
+                botJwtToken = data.token || null;
+                el("botLoginPass").value = "";
+                await fetchBotState();
+            });
+        }
+        document.querySelectorAll(".toggle-pass-btn").forEach((btn) => {
+            btn.addEventListener("click", () => {
+                const input = el(btn.dataset.target);
+                if (!input) return;
+                const showing = input.type === "text";
+                input.type = showing ? "password" : "text";
+                btn.setAttribute("aria-label", showing ? "Show password" : "Hide password");
+                btn.innerHTML = showing
+                    ? `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>`
+                    : `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"></path><line x1="1" y1="1" x2="23" y2="23"></line></svg>`;
+            });
+        });
+
+        if (el("botLogoutBtn")) {
+            el("botLogoutBtn").addEventListener("click", async () => {
+                await fetch("/api/v1/scanner/bot/auth/logout", { method: "POST", headers: authHeaders() });
+                botJwtToken = null;
+                await fetchBotState();
+            });
+        }
+        if (el("botStartBtn")) el("botStartBtn").addEventListener("click", () => postBot("/api/v1/scanner/bot/start"));
+        if (el("botStopBtn")) el("botStopBtn").addEventListener("click", () => postBot("/api/v1/scanner/bot/stop"));
+        if (el("botCloseAllBtn")) el("botCloseAllBtn").addEventListener("click", () => postBot("/api/v1/scanner/bot/close-all"));
+        if (el("botModePaperBtn")) el("botModePaperBtn").addEventListener("click", () => postBot("/api/v1/scanner/bot/mode?mode=PAPER"));
+        if (el("botModeLiveBtn")) el("botModeLiveBtn").addEventListener("click", () => postBot("/api/v1/scanner/bot/mode?mode=LIVE"));
+        if (el("botSaveCfgBtn")) {
+            el("botSaveCfgBtn").addEventListener("click", () => {
+                const params = new URLSearchParams({
+                    walletBalanceUsd: el("botWalletUsd").value || "10",
+                    maxCapitalPerTradeUsd: el("botMaxCap").value || "10",
+                    minNetEdgeUsd: el("botMinEdge").value || "0.5",
+                    takeProfitPct: el("botTakeProfit").value || "60",
+                    maxLossUsd: el("botMaxLoss").value || "2.5",
+                    maxOpenPositions: el("botMaxPos").value || "3"
+                });
+                postBot(`/api/v1/scanner/bot/config?${params.toString()}`);
+            });
+        }
+    }
+
+
+    function toggleRegisterPassword() {
+        const password = document.getElementById("regPassword");
+        const icon = document.getElementById("regPasswordIcon");
+
+        if (password.type === "password") {
+            password.type = "text";
+            icon.classList.replace("fa-eye", "fa-eye-slash");
+        } else {
+            password.type = "password";
+            icon.classList.replace("fa-eye-slash", "fa-eye");
+        }
+    }
+
+
+    function toggleLoginPassword() {
+        const password = document.getElementById("botLoginPass");
+        const icon = document.getElementById("botLoginPasswordIcon");
+
+        if (password.type === "password") {
+            password.type = "text";
+            icon.classList.replace("fa-eye", "fa-eye-slash");
+        } else {
+            password.type = "password";
+            icon.classList.replace("fa-eye-slash", "fa-eye");
+        }
     }
 
     function setupListeners() {
@@ -245,9 +517,9 @@
             });
         }
 
-        document.querySelectorAll(".tab-btn").forEach((btn) => {
+        document.querySelectorAll(".tab-btn[data-tab]").forEach((btn) => {
             btn.addEventListener("click", () => {
-                document.querySelectorAll(".tab-btn").forEach((b) => b.classList.remove("active"));
+                document.querySelectorAll(".tab-btn[data-tab]").forEach((b) => b.classList.remove("active"));
                 btn.classList.add("active");
                 applyTab(btn.dataset.tab);
             });
@@ -268,6 +540,7 @@
             el("kpiRefresh").textContent = `${countdown}s`;
         }, 1000);
     }
+
 
     function startKeepAlivePing() {
         const badge = el("keepAliveBadge");
@@ -301,7 +574,10 @@
             }
         }
         setupListeners();
+        setupBotListeners();
+        fetchBotState();
         startTimer();
         startKeepAlivePing();
+        setInterval(fetchBotState, 1000);
     });
 })();

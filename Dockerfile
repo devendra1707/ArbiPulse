@@ -21,7 +21,8 @@ RUN chown appuser:appgroup app.jar
 USER appuser
 
 ENV PORT=8080
-ENV JAVA_OPTS="-XX:MaxRAMPercentage=75.0 -XX:+UseSerialGC -Djava.security.egd=file:/dev/urandom"
+ENV TZ=Asia/Kolkata
+ENV JAVA_OPTS="-XX:MaxRAMPercentage=75.0 -XX:+UseSerialGC -Duser.timezone=Asia/Kolkata -Djava.security.egd=file:/dev/urandom"
 
 EXPOSE 8080
 

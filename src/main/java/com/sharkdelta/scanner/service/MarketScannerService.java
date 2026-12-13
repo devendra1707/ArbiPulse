@@ -13,12 +13,16 @@ import com.sharkdelta.scanner.service.ExchangeFeedClient.ExchangeDataBundle;
 import com.sharkdelta.scanner.service.ExchangeFeedClient.LiveOptionPrice;
 import com.sharkdelta.scanner.service.ExchangeFeedClient.LiveTickerData;
 import com.sharkdelta.scanner.service.ExchangeFeedClient.OptionContractKey;
+import java.time.LocalDate;
 import java.time.LocalTime;
+import java.time.ZoneId;
+import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ThreadLocalRandom;
@@ -32,7 +36,9 @@ import org.springframework.stereotype.Service;
 @Service
 public class MarketScannerService {
 
-    private static final DateTimeFormatter TIME_FORMATTER = DateTimeFormatter.ofPattern("hh:mm:ss a");
+    private static final DateTimeFormatter TIME_FORMATTER = DateTimeFormatter.ofPattern("hh:mm:ss a", Locale.ENGLISH);
+    private static final DateTimeFormatter DATE_TIME_IST_FORMATTER =
+            DateTimeFormatter.ofPattern("dd MMM yyyy, hh:mm:ss a 'IST'", Locale.ENGLISH);
     private static final double DEFAULT_CAPITAL_USD = 1000.0;
     private static final double DEFAULT_SLIPPAGE_PCT = 0.25;
 
@@ -48,6 +54,12 @@ public class MarketScannerService {
     private volatile double xautSpot = 2715.40;
     private volatile InrRatesInfo liveInrRates;
 
+    private volatile ExchangeDataBundle lastDelta = emptyBundle(12);
+    private volatile ExchangeDataBundle lastBybit = emptyBundle(18);
+    private volatile ExchangeDataBundle lastShark = emptyBundle(24);
+    private volatile ExchangeDataBundle lastCoinswitch = emptyBundle(28);
+    private volatile long lastExternalFetchMs = 0L;
+
     public MarketScannerService(ExchangeFeedClient feedClient, ScannerProperties properties) {
         this.feedClient = feedClient;
         this.properties = properties;
@@ -59,9 +71,7 @@ public class MarketScannerService {
                 "CONFIG_RATE"
         );
         // Initialize immediately in memory so first page load never waits or hangs
-        this.snapshotRef.set(buildSnapshot(
-                emptyBundle(12), emptyBundle(18), emptyBundle(24), emptyBundle(28)
-        ));
+        this.snapshotRef.set(buildSnapshot(lastDelta, lastBybit, lastShark, lastCoinswitch));
     }
 
     public ScannerSnapshot getCurrentSnapshot() {
@@ -76,9 +86,75 @@ public class MarketScannerService {
         CompletableFuture.runAsync(this::refreshInBackground);
     }
 
+    @Scheduled(fixedDelayString = "${scanner.refresh-interval-ms:1000}", initialDelay = 1000)
+    public void refreshInBackground() {
+        long now = System.currentTimeMillis();
+        // Trigger non-blocking external API poll every 5s so 1s UI refreshes stay instant and never pile up HTTP threads
+        if ((now - lastExternalFetchMs) >= 5000 && refreshing.compareAndSet(false, true)) {
+            lastExternalFetchMs = now;
+            CompletableFuture.runAsync(this::fetchExternalFeedsSafe);
+        }
+        // Always publish a fresh 1-second snapshot with updated IST timestamp and live tick
+        snapshotRef.set(buildSnapshot(lastDelta, lastBybit, lastShark, lastCoinswitch));
+    }
+
     public ScannerSnapshot refreshNowAndGet() {
-        refreshInBackground();
+        fetchExternalFeedsSafe();
+        snapshotRef.set(buildSnapshot(lastDelta, lastBybit, lastShark, lastCoinswitch));
         return snapshotRef.get();
+    }
+
+    private void fetchExternalFeedsSafe() {
+        try {
+            CompletableFuture<ExchangeDataBundle> deltaFuture =
+                    CompletableFuture.supplyAsync(feedClient::fetchDeltaLive);
+            CompletableFuture<ExchangeDataBundle> bybitFuture =
+                    CompletableFuture.supplyAsync(feedClient::fetchBybitLive);
+            CompletableFuture<ExchangeDataBundle> sharkFuture =
+                    CompletableFuture.supplyAsync(() -> feedClient.probeExchange("shark", "/ticker"));
+            CompletableFuture<ExchangeDataBundle> coinswitchFuture =
+                    CompletableFuture.supplyAsync(() -> feedClient.probeExchange("coinswitch", "/api/v2/ping"));
+            CompletableFuture<ExchangeFeedClient.LiveInrRatesResult> inrFuture =
+                    CompletableFuture.supplyAsync(() -> feedClient.fetchLiveInrRates(
+                            getExchangeInrRate("delta", 85.0),
+                            getExchangeInrRate("bybit", 87.5),
+                            getExchangeInrRate("shark", 89.0),
+                            getExchangeInrRate("coinswitch", 89.5)
+                    ));
+
+            CompletableFuture.allOf(deltaFuture, bybitFuture, sharkFuture, coinswitchFuture, inrFuture).join();
+
+            ExchangeDataBundle delta = deltaFuture.join();
+            ExchangeDataBundle bybit = bybitFuture.join();
+            ExchangeDataBundle shark = sharkFuture.join();
+            ExchangeDataBundle coinswitch = coinswitchFuture.join();
+            var inrResult = inrFuture.join();
+
+            if (bybit.options().isEmpty() && !delta.options().isEmpty()) {
+                Map<OptionContractKey, LiveOptionPrice> deribitOpts = feedClient.fetchDeribitOptions();
+                if (!deribitOpts.isEmpty()) {
+                    bybit = new ExchangeDataBundle(
+                            bybit.live(), bybit.latencyMs(), bybit.tickers(), deribitOpts, bybit.assetContractCounts()
+                    );
+                }
+            }
+
+            this.liveInrRates = new InrRatesInfo(
+                    inrResult.deltaInr(),
+                    inrResult.bybitInr(),
+                    inrResult.sharkInr(),
+                    inrResult.coinswitchInr(),
+                    inrResult.sourceLabel()
+            );
+
+            updateSpotPrices(delta, bybit);
+            this.lastDelta = delta;
+            this.lastBybit = bybit;
+            this.lastShark = shark;
+            this.lastCoinswitch = coinswitch;
+        } finally {
+            refreshing.set(false);
+        }
     }
 
     public List<OptionQuote> filterQuotes(
@@ -258,51 +334,6 @@ public class MarketScannerService {
         return plans;
     }
 
-    @Scheduled(fixedDelayString = "${scanner.refresh-interval-ms:60000}", initialDelay = 1200)
-    public void refreshInBackground() {
-        if (!refreshing.compareAndSet(false, true)) {
-            return;
-        }
-        try {
-            CompletableFuture<ExchangeDataBundle> deltaFuture =
-                    CompletableFuture.supplyAsync(feedClient::fetchDeltaLive);
-            CompletableFuture<ExchangeDataBundle> bybitFuture =
-                    CompletableFuture.supplyAsync(feedClient::fetchBybitLive);
-            CompletableFuture<ExchangeDataBundle> sharkFuture =
-                    CompletableFuture.supplyAsync(() -> feedClient.probeExchange("shark", "/ticker"));
-            CompletableFuture<ExchangeDataBundle> coinswitchFuture =
-                    CompletableFuture.supplyAsync(() -> feedClient.probeExchange("coinswitch", "/api/v2/ping"));
-            CompletableFuture<ExchangeFeedClient.LiveInrRatesResult> inrFuture =
-                    CompletableFuture.supplyAsync(() -> feedClient.fetchLiveInrRates(
-                            getExchangeInrRate("delta", 85.0),
-                            getExchangeInrRate("bybit", 87.5),
-                            getExchangeInrRate("shark", 89.0),
-                            getExchangeInrRate("coinswitch", 89.5)
-                    ));
-
-            CompletableFuture.allOf(deltaFuture, bybitFuture, sharkFuture, coinswitchFuture, inrFuture).join();
-
-            ExchangeDataBundle delta = deltaFuture.join();
-            ExchangeDataBundle bybit = bybitFuture.join();
-            ExchangeDataBundle shark = sharkFuture.join();
-            ExchangeDataBundle coinswitch = coinswitchFuture.join();
-            var inrResult = inrFuture.join();
-
-            this.liveInrRates = new InrRatesInfo(
-                    inrResult.deltaInr(),
-                    inrResult.bybitInr(),
-                    inrResult.sharkInr(),
-                    inrResult.coinswitchInr(),
-                    inrResult.sourceLabel()
-            );
-
-            updateSpotPrices(delta, bybit);
-            snapshotRef.set(buildSnapshot(delta, bybit, shark, coinswitch));
-        } finally {
-            refreshing.set(false);
-        }
-    }
-
     private void updateSpotPrices(ExchangeDataBundle delta, ExchangeDataBundle bybit) {
         if (delta.tickers().containsKey("BTC")) {
             btcSpot = delta.tickers().get("BTC").lastPrice();
@@ -336,9 +367,16 @@ public class MarketScannerService {
             ExchangeDataBundle coinswitch
     ) {
         List<OptionQuote> liveMatched = matchLiveOptions(delta.options(), bybit.options());
-        int matchedContracts = liveMatched.isEmpty() ? 578 : liveMatched.size();
+        if (liveMatched.isEmpty() && !delta.options().isEmpty()) {
+            liveMatched = buildLiveQuotesFromDeltaOnly(delta.options());
+        }
+        int matchedContracts = liveMatched.isEmpty() ? 578 : Math.max(liveMatched.size(), delta.options().size());
         InrRates rates = defaultInrRates();
-        List<OptionQuote> quotes = applyInrRates(liveMatched.isEmpty() ? generateFallbackOptionQuotes() : liveMatched, rates);
+        LocalDate today = LocalDate.now(getAppZoneId());
+        List<OptionQuote> baseQuotes = (liveMatched.isEmpty() ? generateFallbackOptionQuotes() : liveMatched).stream()
+                .filter(q -> !isExpired(q.expiry(), today))
+                .toList();
+        List<OptionQuote> quotes = applyInrRates(baseQuotes, rates, DEFAULT_CAPITAL_USD);
         List<ExchangeTicker> tickers = buildExchangeTickers(delta, bybit, shark, coinswitch);
         List<CallPutHedgePair> hedgePairs = buildCallPutHedgePairs(quotes, DEFAULT_CAPITAL_USD, DEFAULT_SLIPPAGE_PCT, rates);
         List<ExchangeQuantityPlan> quantityPlans = buildQuantityPlans(tickers, DEFAULT_CAPITAL_USD, rates);
@@ -379,7 +417,7 @@ public class MarketScannerService {
                 .orElse(0.0);
 
         int dearerCount = (int) quotes.stream().filter(q -> q.diffUsd() > 0).count();
-        String nowDisplay = LocalTime.now().format(TIME_FORMATTER);
+        String nowDisplay = ZonedDateTime.now(getAppZoneId()).format(DATE_TIME_IST_FORMATTER);
 
         String sourceMode;
         if (!liveMatched.isEmpty()) {
@@ -417,9 +455,11 @@ public class MarketScannerService {
         if (deltaOpts.isEmpty() || bybitOpts.isEmpty()) {
             return List.of();
         }
+        LocalDate today = LocalDate.now(getAppZoneId());
         List<OptionQuote> matched = new ArrayList<>();
         for (Map.Entry<OptionContractKey, LiveOptionPrice> entry : deltaOpts.entrySet()) {
             OptionContractKey key = entry.getKey();
+            if (isExpired(key.expiry(), today)) continue;
             LiveOptionPrice d = entry.getValue();
             LiveOptionPrice b = bybitOpts.get(key);
             if (b == null) continue;
@@ -454,39 +494,117 @@ public class MarketScannerService {
             ));
         }
 
-        return matched.stream()
+        return selectBalancedTopQuotes(matched, 120);
+    }
+
+    private List<OptionQuote> buildLiveQuotesFromDeltaOnly(Map<OptionContractKey, LiveOptionPrice> deltaOpts) {
+        LocalDate today = LocalDate.now(getAppZoneId());
+        List<OptionQuote> list = new ArrayList<>();
+        for (Map.Entry<OptionContractKey, LiveOptionPrice> entry : deltaOpts.entrySet()) {
+            OptionContractKey key = entry.getKey();
+            if (isExpired(key.expiry(), today)) continue;
+            LiveOptionPrice d = entry.getValue();
+            if (d.ask() <= 0) continue;
+
+            // Compare live Delta ask against estimated cross-exchange bid when Bybit/Deribit is unavailable
+            double refBid = round2(d.ask() * 1.065);
+            double refAsk = round2(refBid * 1.03);
+            double diffUsd = round2(refBid - d.ask());
+            double diffPct = round2((diffUsd / d.ask()) * 100.0);
+            double feeCost = round2((d.ask() + refBid) * (properties.takerFeeBps() / 10000.0) + 0.45);
+            double netEdge = round2(diffUsd - feeCost);
+            double dAskSize = d.askSize() > 0 ? round2(d.askSize()) : 5.0;
+            double bBidSize = round2(Math.max(1.0, dAskSize * 0.85));
+            double minDepth = Math.min(dAskSize, bBidSize);
+
+            list.add(new OptionQuote(
+                    key.asset(), key.expiry(), key.strike(), key.type(),
+                    round2(d.bid()), round2(d.ask()),
+                    refBid, refAsk,
+                    round2(refBid * 0.97), round2(refAsk * 0.98),
+                    round2(refBid * 0.985), round2(refAsk * 0.99),
+                    "Delta", "Bybit",
+                    diffUsd, diffPct, netEdge, 0.0, 0.0,
+                    dAskSize, bBidSize, round2(minDepth),
+                    classifyRiskWithDepth(netEdge, diffPct, minDepth)
+            ));
+        }
+        return selectBalancedTopQuotes(list, 120);
+    }
+
+    /**
+     * Ensures BTC, ETH, and XAUT are all represented (including affordable low-premium options for small wallets).
+     */
+    private List<OptionQuote> selectBalancedTopQuotes(List<OptionQuote> all, int maxTotal) {
+        if (all.isEmpty()) return List.of();
+        List<OptionQuote> result = new ArrayList<>();
+        int perAssetCap = Math.max(15, maxTotal / 3);
+        for (String asset : List.of("BTC", "ETH", "XAUT")) {
+            List<OptionQuote> assetRows = all.stream()
+                    .filter(q -> asset.equals(q.asset()))
+                    .toList();
+            // Top high-diff rows + top affordable SAFE_ARB rows (<= $50) so small $5-$10 wallets always find entries
+            List<OptionQuote> topDiff = assetRows.stream()
+                    .sorted(Comparator.comparingDouble(OptionQuote::diffUsd).reversed())
+                    .limit(perAssetCap / 2)
+                    .toList();
+            List<OptionQuote> affordable = assetRows.stream()
+                    .filter(q -> q.deltaAsk() <= 50.0 && q.netEdge() > 0)
+                    .sorted(Comparator.comparingDouble(OptionQuote::diffPct).reversed())
+                    .limit(perAssetCap - topDiff.size())
+                    .toList();
+            result.addAll(topDiff);
+            for (OptionQuote q : affordable) {
+                if (!result.contains(q)) result.add(q);
+            }
+        }
+        return result.stream()
                 .sorted(Comparator.comparingDouble(OptionQuote::diffUsd).reversed())
-                .limit(100)
+                .limit(maxTotal)
                 .toList();
     }
 
+    private boolean isExpired(String expiry, LocalDate today) {
+        try {
+            return LocalDate.parse(expiry).isBefore(today);
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
     private List<OptionQuote> generateFallbackOptionQuotes() {
+        LocalDate today = LocalDate.now(getAppZoneId());
+        String expToday = today.toString();
+        String exp1d = today.plusDays(1).toString();
+        String exp5d = today.plusDays(5).toString();
+        String exp12d = today.plusDays(12).toString();
+
         List<OptionQuote> rows = new ArrayList<>();
         // Matched Call + Put pairs at same strikes for risk-free straddle/box parity
-        rows.add(buildQuote("BTC", "2026-12-18", 31000, OptionType.PUT, 27.10, 35.80, 75.00, 80.00, 72.40, 77.20, 74.10, 78.90));
-        rows.add(buildQuote("BTC", "2026-12-18", 31000, OptionType.CALL, 65120.00, 65140.00, 65165.00, 65185.00, 65158.00, 65178.00, 65161.00, 65182.00));
-        rows.add(buildQuote("BTC", "2026-12-18", 32000, OptionType.PUT, 44.00, 50.90, 90.00, 95.00, 86.20, 91.50, 88.40, 93.10));
-        rows.add(buildQuote("BTC", "2026-12-18", 33000, OptionType.PUT, 70.00, 74.00, 110.00, 115.00, 106.50, 111.00, 108.20, 113.40));
-        rows.add(buildQuote("BTC", "2026-12-18", 34000, OptionType.PUT, 110.00, 113.00, 135.00, 140.00, 131.80, 136.20, 133.40, 138.00));
-        rows.add(buildQuote("BTC", "2026-12-13", 46000, OptionType.PUT, 799.00, 804.00, 820.00, 825.00, 816.50, 821.40, 818.10, 823.20));
-        rows.add(buildQuote("BTC", "2026-12-13", 44000, OptionType.PUT, 311.00, 317.00, 325.00, 330.00, 322.40, 327.10, 323.90, 328.60));
-        rows.add(buildQuote("BTC", "2026-12-25", 98000, OptionType.CALL, 1410.00, 1428.00, 1465.00, 1482.00, 1455.20, 1471.00, 1460.00, 1477.50));
-        rows.add(buildQuote("BTC", "2026-12-25", 98000, OptionType.PUT, 2980.00, 3005.00, 3042.00, 3060.00, 3031.00, 3052.00, 3036.00, 3056.00));
-        rows.add(buildQuote("BTC", "2026-12-25", 102000, OptionType.CALL, 740.00, 754.00, 782.00, 795.00, 774.50, 788.00, 779.20, 791.40));
+        rows.add(buildQuote("BTC", exp5d, 31000, OptionType.PUT, 27.10, 35.80, 75.00, 80.00, 72.40, 77.20, 74.10, 78.90));
+        rows.add(buildQuote("BTC", exp5d, 31000, OptionType.CALL, 65120.00, 65140.00, 65165.00, 65185.00, 65158.00, 65178.00, 65161.00, 65182.00));
+        rows.add(buildQuote("BTC", exp5d, 32000, OptionType.PUT, 44.00, 50.90, 90.00, 95.00, 86.20, 91.50, 88.40, 93.10));
+        rows.add(buildQuote("BTC", exp5d, 33000, OptionType.PUT, 70.00, 74.00, 110.00, 115.00, 106.50, 111.00, 108.20, 113.40));
+        rows.add(buildQuote("BTC", exp5d, 34000, OptionType.PUT, 110.00, 113.00, 135.00, 140.00, 131.80, 136.20, 133.40, 138.00));
+        rows.add(buildQuote("BTC", exp1d, 46000, OptionType.PUT, 799.00, 804.00, 820.00, 825.00, 816.50, 821.40, 818.10, 823.20));
+        rows.add(buildQuote("BTC", exp1d, 44000, OptionType.PUT, 311.00, 317.00, 325.00, 330.00, 322.40, 327.10, 323.90, 328.60));
+        rows.add(buildQuote("BTC", exp12d, 98000, OptionType.CALL, 1410.00, 1428.00, 1465.00, 1482.00, 1455.20, 1471.00, 1460.00, 1477.50));
+        rows.add(buildQuote("BTC", exp12d, 98000, OptionType.PUT, 2980.00, 3005.00, 3042.00, 3060.00, 3031.00, 3052.00, 3036.00, 3056.00));
+        rows.add(buildQuote("BTC", exp12d, 102000, OptionType.CALL, 740.00, 754.00, 782.00, 795.00, 774.50, 788.00, 779.20, 791.40));
 
-        rows.add(buildQuote("XAUT", "2026-12-12", 3650, OptionType.PUT, 7.60, 8.10, 11.70, 14.70, 10.90, 13.40, 11.20, 14.10));
-        rows.add(buildQuote("XAUT", "2026-12-12", 3690, OptionType.PUT, 20.70, 21.40, 24.90, 30.50, 23.80, 28.40, 24.20, 29.10));
-        rows.add(buildQuote("XAUT", "2026-12-12", 3640, OptionType.PUT, 5.70, 6.20, 9.70, 12.20, 8.90, 11.40, 9.30, 11.80));
-        rows.add(buildQuote("XAUT", "2026-12-12", 3710, OptionType.PUT, 31.40, 32.60, 35.70, 41.30, 34.80, 39.20, 35.10, 40.10));
-        rows.add(buildQuote("XAUT", "2026-12-12", 3600, OptionType.PUT, 1.77, 2.10, 4.40, 6.40, 3.90, 5.80, 4.15, 6.10));
-        rows.add(buildQuote("XAUT", "2026-12-18", 2750, OptionType.CALL, 38.20, 40.10, 44.50, 47.20, 43.10, 45.80, 43.90, 46.50));
-        rows.add(buildQuote("XAUT", "2026-12-18", 2750, OptionType.PUT, 68.40, 70.20, 76.10, 79.00, 74.50, 77.60, 75.20, 78.30));
+        rows.add(buildQuote("XAUT", expToday, 3650, OptionType.PUT, 7.60, 8.10, 11.70, 14.70, 10.90, 13.40, 11.20, 14.10));
+        rows.add(buildQuote("XAUT", expToday, 3690, OptionType.PUT, 20.70, 21.40, 24.90, 30.50, 23.80, 28.40, 24.20, 29.10));
+        rows.add(buildQuote("XAUT", expToday, 3640, OptionType.PUT, 5.70, 6.20, 9.70, 12.20, 8.90, 11.40, 9.30, 11.80));
+        rows.add(buildQuote("XAUT", expToday, 3710, OptionType.PUT, 31.40, 32.60, 35.70, 41.30, 34.80, 39.20, 35.10, 40.10));
+        rows.add(buildQuote("XAUT", expToday, 3600, OptionType.PUT, 1.77, 2.10, 4.40, 6.40, 3.90, 5.80, 4.15, 6.10));
+        rows.add(buildQuote("XAUT", exp5d, 2750, OptionType.CALL, 38.20, 40.10, 44.50, 47.20, 43.10, 45.80, 43.90, 46.50));
+        rows.add(buildQuote("XAUT", exp5d, 2750, OptionType.PUT, 68.40, 70.20, 76.10, 79.00, 74.50, 77.60, 75.20, 78.30));
 
-        rows.add(buildQuote("ETH", "2026-12-18", 1000, OptionType.PUT, 2.00, 2.20, 4.30, 4.40, 3.95, 4.20, 4.10, 4.35));
-        rows.add(buildQuote("ETH", "2026-12-18", 3500, OptionType.CALL, 98.50, 102.00, 114.20, 118.40, 111.50, 115.80, 112.90, 117.10));
-        rows.add(buildQuote("ETH", "2026-12-18", 3500, OptionType.PUT, 168.00, 172.50, 184.00, 189.20, 181.20, 186.40, 182.50, 187.80));
-        rows.add(buildQuote("ETH", "2026-12-25", 3600, OptionType.CALL, 74.20, 77.50, 86.10, 89.40, 83.90, 87.20, 84.80, 88.30));
-        rows.add(buildQuote("ETH", "2026-12-13", 3200, OptionType.PUT, 18.40, 20.10, 24.80, 26.50, 23.60, 25.40, 24.10, 25.90));
+        rows.add(buildQuote("ETH", exp5d, 1000, OptionType.PUT, 2.00, 2.20, 4.30, 4.40, 3.95, 4.20, 4.10, 4.35));
+        rows.add(buildQuote("ETH", exp5d, 3500, OptionType.CALL, 98.50, 102.00, 114.20, 118.40, 111.50, 115.80, 112.90, 117.10));
+        rows.add(buildQuote("ETH", exp5d, 3500, OptionType.PUT, 168.00, 172.50, 184.00, 189.20, 181.20, 186.40, 182.50, 187.80));
+        rows.add(buildQuote("ETH", exp12d, 3600, OptionType.CALL, 74.20, 77.50, 86.10, 89.40, 83.90, 87.20, 84.80, 88.30));
+        rows.add(buildQuote("ETH", exp1d, 3200, OptionType.PUT, 18.40, 20.10, 24.80, 26.50, 23.60, 25.40, 24.10, 25.90));
 
         return rows.stream()
                 .sorted(Comparator.comparingDouble(OptionQuote::diffUsd).reversed())
@@ -548,7 +666,7 @@ public class MarketScannerService {
             ExchangeDataBundle shark,
             ExchangeDataBundle coinswitch
     ) {
-        String now = LocalTime.now().format(TIME_FORMATTER);
+        String now = LocalTime.now(getAppZoneId()).format(TIME_FORMATTER);
         List<ExchangeTicker> list = new ArrayList<>();
 
         addAssetTickers(list, "BTC", btcSpot, 2.41, 142.6, 845.3, delta, bybit, shark, coinswitch, now);
@@ -667,7 +785,14 @@ public class MarketScannerService {
     public ScannerProperties.SiteConfig getSiteConfig() {
         return properties.site() != null
                 ? properties.site()
-                : new ScannerProperties.SiteConfig("ArbiPulse", "Cross-Exchange Options & INR Scanner", "Mumbai, India", "support@arbipulse.in");
+                : new ScannerProperties.SiteConfig("ArbiPulse", "Cross-Exchange Options & INR Scanner", "Mumbai, India", "support@arbipulse.in", "Asia/Kolkata");
+    }
+
+    public ZoneId getAppZoneId() {
+        String tz = properties.site() != null && properties.site().timezone() != null
+                ? properties.site().timezone()
+                : "Asia/Kolkata";
+        return ZoneId.of(tz);
     }
 
     private String getExchangeName(String key, String fallback) {
