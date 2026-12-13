@@ -11,12 +11,15 @@ com/sharkdelta/scanner/service/JwtService.class
 com/sharkdelta/scanner/config/ScannerProperties.class
 com/sharkdelta/scanner/entity/BotUser.class
 com/sharkdelta/scanner/ScannerApplication.class
+com/sharkdelta/scanner/repository/BotUserStateRepository.class
+com/sharkdelta/scanner/service/AutoTradeBotService$UserBotContext.class
 com/sharkdelta/scanner/service/MarketScannerService.class
 com/sharkdelta/scanner/config/ScannerProperties$CredentialsConfig.class
 com/sharkdelta/scanner/service/ExchangeFeedClient$ExchangeDataBundle.class
 com/sharkdelta/scanner/service/JwtService$JwtClaims.class
 com/sharkdelta/scanner/repository/TradeExecutionRepository.class
 com/sharkdelta/scanner/repository/SecurityAuditLogRepository.class
+com/sharkdelta/scanner/entity/BotUserStateEntity.class
 com/sharkdelta/scanner/service/ExchangeFeedClient$LiveOptionPrice.class
 com/sharkdelta/scanner/model/AutoBotState.class
 com/sharkdelta/scanner/service/ExchangeFeedClient$LiveTickerData.class
@@ -33,6 +36,7 @@ com/sharkdelta/scanner/config/ScannerProperties$SiteConfig.class
 com/sharkdelta/scanner/service/ExchangeOrderClient.class
 com/sharkdelta/scanner/model/InrRatesInfo.class
 com/sharkdelta/scanner/service/MarketScannerService$InrRates.class
+com/sharkdelta/scanner/service/MarketScannerService$RouteSelection.class
 com/sharkdelta/scanner/service/BotAuthService$AuthResult.class
 com/sharkdelta/scanner/model/CallPutHedgePair.class
 com/sharkdelta/scanner/service/BotAuthService.class

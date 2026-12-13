@@ -209,9 +209,9 @@ public class AutoTradeBotService {
     public AutoBotState start(String username) {
         UserBotContext ctx = getOrCreateContext(username);
         synchronized (ctx) {
-            if ("LIVE".equals(ctx.mode.get()) && !orderClient.canTradeLive("delta", "bybit")) {
+            if ("LIVE".equals(ctx.mode.get()) && !orderClient.hasAnyLivePair()) {
                 ctx.active.set(false);
-                recordLog(ctx, "Blocked LIVE start: Configure DELTA_API_KEY/SECRET & BYBIT_API_KEY/SECRET first.");
+                recordLog(ctx, "Blocked LIVE start: Configure API keys for at least 2 exchanges first.");
                 return buildState(ctx);
             }
             ctx.active.set(true);
@@ -239,8 +239,8 @@ public class AutoTradeBotService {
         UserBotContext ctx = getOrCreateContext(username);
         synchronized (ctx) {
             if ("LIVE".equalsIgnoreCase(requestedMode)) {
-                if (!orderClient.canTradeLive("delta", "bybit")) {
-                    recordLog(ctx, "Cannot switch to LIVE: Attach Delta & Bybit API keys in environment variables.");
+                if (!orderClient.hasAnyLivePair()) {
+                    recordLog(ctx, "Cannot switch to LIVE: Attach API keys for at least 2 exchanges in environment variables.");
                     return buildState(ctx);
                 }
                 ctx.mode.set("LIVE");
@@ -326,9 +326,11 @@ public class AutoTradeBotService {
 
             double unrealizedUsd = pos.unrealizedPnlUsd();
             if (live != null) {
-                double longPnlPerUnit = live.deltaBid() - pos.entryBuyAsk();
-                double shortPnlPerUnit = pos.entrySellBid() - live.bybitAsk();
-                double exitFeePerUnit = (live.deltaBid() + live.bybitAsk()) * (takerFeeBps / 10000.0);
+                double liveBuyExitBid = MarketScannerService.bidForExchange(live, pos.buyExchange());
+                double liveSellExitAsk = MarketScannerService.askForExchange(live, pos.sellExchange());
+                double longPnlPerUnit = liveBuyExitBid - pos.entryBuyAsk();
+                double shortPnlPerUnit = pos.entrySellBid() - liveSellExitAsk;
+                double exitFeePerUnit = (liveBuyExitBid + liveSellExitAsk) * (takerFeeBps / 10000.0);
                 double entryFeePerUnit = (pos.entryBuyAsk() + pos.entrySellBid()) * (takerFeeBps / 10000.0);
                 unrealizedUsd = round2((longPnlPerUnit + shortPnlPerUnit - entryFeePerUnit - exitFeePerUnit) * pos.qty());
             }
@@ -372,14 +374,20 @@ public class AutoTradeBotService {
         for (OptionQuote q : candidates) {
             if (ctx.openPositions.size() >= ctx.maxOpenPositions || ctx.walletBalanceUsd < 1.0) break;
 
+            double buyAsk = MarketScannerService.askForExchange(q, q.buyOn());
+            double buyBid = MarketScannerService.bidForExchange(q, q.buyOn());
+            double sellBid = MarketScannerService.bidForExchange(q, q.sellOn());
+            double sellAsk = MarketScannerService.askForExchange(q, q.sellOn());
+            if (buyAsk <= 0 || sellBid <= 0) continue;
+
             double tradeBudget = Math.min(Math.min(ctx.maxCapitalPerTradeUsd, 5.0), ctx.walletBalanceUsd);
             if (tradeBudget < 1.0) continue;
             double usableBudget = Math.max(1.0, tradeBudget * 0.80);
-            double maxQtyByCap = q.deltaAsk() > 0 ? round4(usableBudget / q.deltaAsk()) : 0.0;
+            double maxQtyByCap = round4(usableBudget / buyAsk);
             double safeQty = round4(Math.min(maxQtyByCap, q.safeFillQty()));
             if (safeQty < 0.001) continue;
 
-            double entryCostUsd = round2(safeQty * q.deltaAsk());
+            double entryCostUsd = round2(safeQty * buyAsk);
             if (entryCostUsd < 0.50 || entryCostUsd > 5.0 || entryCostUsd > ctx.walletBalanceUsd) continue;
 
             var exec = orderClient.placePairedHedgeOrder(
@@ -394,15 +402,15 @@ public class AutoTradeBotService {
             ctx.walletBalanceUsd = round2(ctx.walletBalanceUsd - entryCostUsd);
             String id = UUID.randomUUID().toString().substring(0, 8).toUpperCase();
             double targetProfitUsd = round2(Math.max(0.05, (q.netEdge() * safeQty) * (ctx.takeProfitPct / 100.0)));
-            double entryLongSpread = q.deltaBid() - q.deltaAsk();
-            double entryShortSpread = q.bybitBid() - q.bybitAsk();
-            double entryFee = (q.deltaAsk() + q.bybitBid()) * (takerFeeBps / 10000.0);
+            double entryLongSpread = buyBid - buyAsk;
+            double entryShortSpread = sellBid - sellAsk;
+            double entryFee = (buyAsk + sellBid) * (takerFeeBps / 10000.0);
             double initialMtmUsd = round2((entryLongSpread + entryShortSpread - entryFee) * safeQty);
 
             AutoTradePosition pos = new AutoTradePosition(
                     id, ctx.mode.get(), q.asset(), q.expiry(), q.strike(), q.type(),
                     q.buyOn(), q.sellOn(), safeQty,
-                    q.deltaAsk(), q.bybitBid(), entryCostUsd,
+                    buyAsk, sellBid, entryCostUsd,
                     q.netEdge(), targetProfitUsd,
                     q.diffUsd(), initialMtmUsd, round2(initialMtmUsd * inrRate),
                     "OPEN", "-", nowIst(), "-"
@@ -420,7 +428,8 @@ public class AutoTradeBotService {
 
     private void closePosition(UserBotContext ctx, AutoTradePosition pos, String reason) {
         var res = orderClient.closePairedHedgeOrder(
-                pos.mode(), pos.asset(), pos.expiry(), pos.strike(), pos.type(), pos.qty()
+                pos.mode(), pos.asset(), pos.expiry(), pos.strike(), pos.type(),
+                pos.buyExchange(), pos.sellExchange(), pos.qty()
         );
         ctx.openPositions.remove(pos.id());
         ctx.walletBalanceUsd = round2(ctx.walletBalanceUsd + pos.entryCostUsd() + pos.unrealizedPnlUsd());
@@ -456,15 +465,19 @@ public class AutoTradeBotService {
     }
 
     private boolean hasHighProfitProbability(OptionQuote q) {
-        if (q.deltaAsk() <= 0) return false;
-        double deltaSpread = Math.max(0.0, q.deltaAsk() - q.deltaBid());
-        double deltaSpreadPct = deltaSpread / q.deltaAsk();
+        double buyAsk = MarketScannerService.askForExchange(q, q.buyOn());
+        double buyBid = MarketScannerService.bidForExchange(q, q.buyOn());
+        if (buyAsk <= 0) return false;
+        double buySpread = Math.max(0.0, buyAsk - buyBid);
+        double buySpreadPct = buySpread / buyAsk;
         // Avoid wide illiquid spreads (>20%) and require net edge to beat entry spread cost
-        return deltaSpreadPct <= 0.20 && q.netEdge() > (deltaSpread * 0.5);
+        return buySpreadPct <= 0.20 && q.netEdge() > (buySpread * 0.5);
     }
 
     private double profitScore(OptionQuote q) {
-        double spreadCost = Math.max(0.25, (q.deltaAsk() - q.deltaBid()) + (q.bybitAsk() - q.bybitBid()));
+        double buySpread = MarketScannerService.askForExchange(q, q.buyOn()) - MarketScannerService.bidForExchange(q, q.buyOn());
+        double sellSpread = MarketScannerService.askForExchange(q, q.sellOn()) - MarketScannerService.bidForExchange(q, q.sellOn());
+        double spreadCost = Math.max(0.25, Math.max(0.0, buySpread) + Math.max(0.0, sellSpread));
         double liquidityFactor = Math.min(10.0, Math.max(1.0, q.safeFillQty()));
         return (q.netEdge() / spreadCost) * liquidityFactor + (q.diffPct() * 0.1);
     }

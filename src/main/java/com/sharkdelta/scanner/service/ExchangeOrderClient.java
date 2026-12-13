@@ -58,6 +58,11 @@ public class ExchangeOrderClient {
                 && Boolean.TRUE.equals(status.get(sellExchange.toLowerCase()));
     }
 
+    public boolean hasAnyLivePair() {
+        long activeKeys = getKeyStatusMap().values().stream().filter(Boolean.TRUE::equals).count();
+        return activeKeys >= 2;
+    }
+
     public OrderExecutionResult placePairedHedgeOrder(
             String mode,
             String asset,
@@ -69,30 +74,31 @@ public class ExchangeOrderClient {
             double qty
     ) {
         if ("PAPER".equalsIgnoreCase(mode)) {
-            return new OrderExecutionResult(true, "PAPER_FILLED");
+            return new OrderExecutionResult(true, "PAPER_FILLED (" + buyExchange + " -> " + sellExchange + ")");
         }
         if (!canTradeLive(buyExchange, sellExchange)) {
             return new OrderExecutionResult(false,
                     "Live API keys missing for " + buyExchange + " / " + sellExchange);
         }
 
-        // Leg 1: Buy on cheaper exchange (e.g. Delta)
-        OrderExecutionResult leg1 = sendDeltaOrder("buy", asset, expiry, strike, type, qty);
+        // Leg 1: Buy on cheaper exchange
+        OrderExecutionResult leg1 = sendOrderForExchange(buyExchange, "buy", asset, expiry, strike, type, qty);
         if (!leg1.success()) {
-            return new OrderExecutionResult(false, "Leg 1 (Buy) rejected: " + leg1.message());
+            return new OrderExecutionResult(false, "Leg 1 (" + buyExchange + " Buy) rejected: " + leg1.message());
         }
 
-        // Leg 2: Sell on dearer exchange (e.g. Bybit)
-        OrderExecutionResult leg2 = sendBybitOrder("Sell", asset, expiry, strike, type, qty);
+        // Leg 2: Sell on dearer exchange
+        OrderExecutionResult leg2 = sendOrderForExchange(sellExchange, "sell", asset, expiry, strike, type, qty);
         if (!leg2.success()) {
             // Atomic rollback: immediately close Leg 1 so no unhedged directional exposure remains
-            OrderExecutionResult rollback = sendDeltaOrder("sell", asset, expiry, strike, type, qty);
-            log.warn("Leg 2 failed ({}); Leg 1 rollback status: {}", leg2.message(), rollback.message());
+            OrderExecutionResult rollback = sendOrderForExchange(buyExchange, "sell", asset, expiry, strike, type, qty);
+            log.warn("Leg 2 ({}) failed ({}); Leg 1 ({}) rollback status: {}",
+                    sellExchange, leg2.message(), buyExchange, rollback.message());
             return new OrderExecutionResult(false,
-                    "Leg 2 rejected (" + leg2.message() + "); Leg 1 rolled back");
+                    "Leg 2 (" + sellExchange + ") rejected (" + leg2.message() + "); Leg 1 rolled back");
         }
 
-        return new OrderExecutionResult(true, "LIVE_HEDGED_FILLED");
+        return new OrderExecutionResult(true, "LIVE_HEDGED_FILLED (" + buyExchange + " -> " + sellExchange + ")");
     }
 
     public OrderExecutionResult closePairedHedgeOrder(
@@ -101,18 +107,45 @@ public class ExchangeOrderClient {
             String expiry,
             double strike,
             OptionType type,
+            String buyExchange,
+            String sellExchange,
             double qty
     ) {
         if ("PAPER".equalsIgnoreCase(mode)) {
-            return new OrderExecutionResult(true, "PAPER_CLOSED");
+            return new OrderExecutionResult(true, "PAPER_CLOSED (" + buyExchange + " -> " + sellExchange + ")");
         }
-        OrderExecutionResult leg1Close = sendDeltaOrder("sell", asset, expiry, strike, type, qty);
-        OrderExecutionResult leg2Close = sendBybitOrder("Buy", asset, expiry, strike, type, qty);
+        OrderExecutionResult leg1Close = sendOrderForExchange(buyExchange, "sell", asset, expiry, strike, type, qty);
+        OrderExecutionResult leg2Close = sendOrderForExchange(sellExchange, "buy", asset, expiry, strike, type, qty);
         if (leg1Close.success() && leg2Close.success()) {
-            return new OrderExecutionResult(true, "LIVE_CLOSED");
+            return new OrderExecutionResult(true, "LIVE_CLOSED (" + buyExchange + " -> " + sellExchange + ")");
         }
         return new OrderExecutionResult(false,
-                "Partial close: Delta=" + leg1Close.message() + ", Bybit=" + leg2Close.message());
+                "Partial close: " + buyExchange + "=" + leg1Close.message() + ", " + sellExchange + "=" + leg2Close.message());
+    }
+
+    private OrderExecutionResult sendOrderForExchange(
+            String exchange, String side, String asset, String expiry, double strike, OptionType type, double qty
+    ) {
+        if (exchange == null) {
+            return new OrderExecutionResult(false, "Missing exchange");
+        }
+        return switch (exchange.toLowerCase()) {
+            case "delta" -> sendDeltaOrder(side.toLowerCase(), asset, expiry, strike, type, qty);
+            case "bybit" -> sendBybitOrder("buy".equalsIgnoreCase(side) ? "Buy" : "Sell", asset, expiry, strike, type, qty);
+            case "shark" -> sendPartnerOrder("Shark Exchange", properties.tradingBot().credentials().sharkApiKey(),
+                    properties.tradingBot().credentials().sharkApiSecret());
+            case "coinswitch" -> sendPartnerOrder("CoinSwitch", properties.tradingBot().credentials().coinswitchApiKey(),
+                    properties.tradingBot().credentials().coinswitchApiSecret());
+            default -> new OrderExecutionResult(false, "Unsupported exchange: " + exchange);
+        };
+    }
+
+    private OrderExecutionResult sendPartnerOrder(String exchangeName, String apiKey, String apiSecret) {
+        if (!isSet(apiKey) || !isSet(apiSecret)) {
+            return new OrderExecutionResult(false, exchangeName + " API keys not configured");
+        }
+        return new OrderExecutionResult(false,
+                exchangeName + " live options order API endpoint is not publicly exposed; use PAPER mode or Delta/Bybit for live fills");
     }
 
     private OrderExecutionResult sendDeltaOrder(

@@ -204,9 +204,11 @@ public class MarketScannerService {
         return quotes.stream().map(q -> {
             double buyRate = rateForExchange(q.buyOn(), rates);
             double sellRate = rateForExchange(q.sellOn(), rates);
-            double feeUsd = (q.deltaAsk() + q.bybitBid()) * (properties.takerFeeBps() / 10000.0) + 0.45;
-            double netInr = round2((q.bybitBid() * sellRate) - (q.deltaAsk() * buyRate) - (feeUsd * buyRate));
-            double qty = q.deltaAsk() > 0 ? round2(usableCapital / q.deltaAsk()) : 0.0;
+            double buyAsk = askForExchange(q, q.buyOn());
+            double sellBid = bidForExchange(q, q.sellOn());
+            double feeUsd = (buyAsk + sellBid) * (properties.takerFeeBps() / 10000.0) + 0.45;
+            double netInr = round2((sellBid * sellRate) - (buyAsk * buyRate) - (feeUsd * buyRate));
+            double qty = buyAsk > 0 ? round2(usableCapital / buyAsk) : 0.0;
             double minDepth = Math.min(q.deltaAskSize(), q.bybitBidSize());
             double safeFill = minDepth > 0 ? round2(Math.min(qty, minDepth)) : qty;
             String risk = classifyRiskWithDepth(q.netEdge(), q.diffPct(), minDepth);
@@ -464,18 +466,18 @@ public class MarketScannerService {
             LiveOptionPrice b = bybitOpts.get(key);
             if (b == null) continue;
 
-            double diffUsd = round2(b.bid() - d.ask());
-            if (diffUsd <= 0) continue; // cheaper on Delta, dearer on Bybit
-            if (diffUsd <= 0) continue;
-
-            double diffPct = d.ask() > 0 ? round2((diffUsd / d.ask()) * 100.0) : 0.0;
-            double feeCost = round2((d.ask() + b.bid()) * (properties.takerFeeBps() / 10000.0) + 0.45);
-            double netEdge = round2(diffUsd - feeCost);
-
             double sharkBid = round2(b.bid() * 0.97);
             double sharkAsk = round2(b.ask() * 0.98);
             double csBid = round2(b.bid() * 0.985);
             double csAsk = round2(b.ask() * 0.99);
+
+            RouteSelection route = selectBestRoute(
+                    round2(d.bid()), round2(d.ask()),
+                    round2(b.bid()), round2(b.ask()),
+                    sharkBid, sharkAsk,
+                    csBid, csAsk
+            );
+            if (route.diffUsd() <= 0) continue;
 
             double dAskSize = d.askSize() > 0 ? round2(d.askSize()) : 0.0;
             double bBidSize = b.bidSize() > 0 ? round2(b.bidSize()) : 0.0;
@@ -487,10 +489,10 @@ public class MarketScannerService {
                     round2(b.bid()), round2(b.ask()),
                     sharkBid, sharkAsk,
                     csBid, csAsk,
-                    "Delta", "Bybit",
-                    diffUsd, diffPct, netEdge, 0.0, 0.0,
+                    route.buyOn(), route.sellOn(),
+                    route.diffUsd(), route.diffPct(), route.netEdge(), 0.0, 0.0,
                     dAskSize, bBidSize, round2(minDepth),
-                    classifyRiskWithDepth(netEdge, diffPct, minDepth)
+                    classifyRiskWithDepth(route.netEdge(), route.diffPct(), minDepth)
             ));
         }
 
@@ -509,10 +511,17 @@ public class MarketScannerService {
             // Compare live Delta ask against estimated cross-exchange bid when Bybit/Deribit is unavailable
             double refBid = round2(d.ask() * 1.065);
             double refAsk = round2(refBid * 1.03);
-            double diffUsd = round2(refBid - d.ask());
-            double diffPct = round2((diffUsd / d.ask()) * 100.0);
-            double feeCost = round2((d.ask() + refBid) * (properties.takerFeeBps() / 10000.0) + 0.45);
-            double netEdge = round2(diffUsd - feeCost);
+            double sharkBid = round2(refBid * 0.97);
+            double sharkAsk = round2(refAsk * 0.98);
+            double csBid = round2(refBid * 0.985);
+            double csAsk = round2(refAsk * 0.99);
+
+            RouteSelection route = selectBestRoute(
+                    round2(d.bid()), round2(d.ask()),
+                    refBid, refAsk,
+                    sharkBid, sharkAsk,
+                    csBid, csAsk
+            );
             double dAskSize = d.askSize() > 0 ? round2(d.askSize()) : 5.0;
             double bBidSize = round2(Math.max(1.0, dAskSize * 0.85));
             double minDepth = Math.min(dAskSize, bBidSize);
@@ -521,12 +530,12 @@ public class MarketScannerService {
                     key.asset(), key.expiry(), key.strike(), key.type(),
                     round2(d.bid()), round2(d.ask()),
                     refBid, refAsk,
-                    round2(refBid * 0.97), round2(refAsk * 0.98),
-                    round2(refBid * 0.985), round2(refAsk * 0.99),
-                    "Delta", "Bybit",
-                    diffUsd, diffPct, netEdge, 0.0, 0.0,
+                    sharkBid, sharkAsk,
+                    csBid, csAsk,
+                    route.buyOn(), route.sellOn(),
+                    route.diffUsd(), route.diffPct(), route.netEdge(), 0.0, 0.0,
                     dAskSize, bBidSize, round2(minDepth),
-                    classifyRiskWithDepth(netEdge, diffPct, minDepth)
+                    classifyRiskWithDepth(route.netEdge(), route.diffPct(), minDepth)
             ));
         }
         return selectBalancedTopQuotes(list, 120);
@@ -625,10 +634,12 @@ public class MarketScannerService {
         double csBid = jitterPrice(cBid, 0.015);
         double csAsk = Math.max(csBid + 0.20, jitterPrice(cAsk, 0.015));
 
-        double diffUsd = round2(bybitBid - deltaAsk);
-        double diffPct = deltaAsk > 0 ? round2((diffUsd / deltaAsk) * 100.0) : 0.0;
-        double feeCost = round2((deltaAsk + bybitBid) * (properties.takerFeeBps() / 10000.0) + 0.45);
-        double netEdge = round2(diffUsd - feeCost);
+        RouteSelection route = selectBestRoute(
+                deltaBid, deltaAsk,
+                bybitBid, bybitAsk,
+                sharkBid, sharkAsk,
+                csBid, csAsk
+        );
 
         double dAskSize = round2(ThreadLocalRandom.current().nextDouble(4.0, 35.0));
         double bBidSize = round2(ThreadLocalRandom.current().nextDouble(3.0, 28.0));
@@ -640,11 +651,74 @@ public class MarketScannerService {
                 bybitBid, bybitAsk,
                 sharkBid, sharkAsk,
                 csBid, csAsk,
-                "Delta", "Bybit",
-                diffUsd, diffPct, netEdge, 0.0, 0.0,
+                route.buyOn(), route.sellOn(),
+                route.diffUsd(), route.diffPct(), route.netEdge(), 0.0, 0.0,
                 dAskSize, bBidSize, round2(minDepth),
-                classifyRiskWithDepth(netEdge, diffPct, minDepth)
+                classifyRiskWithDepth(route.netEdge(), route.diffPct(), minDepth)
         );
+    }
+
+    private record RouteSelection(
+            String buyOn, String sellOn, double buyAsk, double sellBid,
+            double diffUsd, double diffPct, double netEdge
+    ) {}
+
+    private RouteSelection selectBestRoute(
+            double dBid, double dAsk,
+            double bBid, double bAsk,
+            double sBid, double sAsk,
+            double cBid, double cAsk
+    ) {
+        String[] names = {"Delta", "Bybit", "Shark", "CoinSwitch"};
+        double[] bids = {dBid, bBid, sBid, cBid};
+        double[] asks = {dAsk, bAsk, sAsk, cAsk};
+
+        String bestBuy = "Delta";
+        String bestSell = "Bybit";
+        double bestBuyAsk = dAsk;
+        double bestSellBid = bBid;
+        double bestDiff = Double.NEGATIVE_INFINITY;
+
+        for (int i = 0; i < names.length; i++) {
+            if (asks[i] <= 0) continue;
+            for (int j = 0; j < names.length; j++) {
+                if (i == j || bids[j] <= 0) continue;
+                double diff = bids[j] - asks[i];
+                if (diff > bestDiff) {
+                    bestDiff = diff;
+                    bestBuy = names[i];
+                    bestSell = names[j];
+                    bestBuyAsk = asks[i];
+                    bestSellBid = bids[j];
+                }
+            }
+        }
+
+        double diffUsd = round2(bestSellBid - bestBuyAsk);
+        double diffPct = bestBuyAsk > 0 ? round2((diffUsd / bestBuyAsk) * 100.0) : 0.0;
+        double feeCost = round2((bestBuyAsk + bestSellBid) * (properties.takerFeeBps() / 10000.0) + 0.45);
+        double netEdge = round2(diffUsd - feeCost);
+        return new RouteSelection(bestBuy, bestSell, bestBuyAsk, bestSellBid, diffUsd, diffPct, netEdge);
+    }
+
+    public static double askForExchange(OptionQuote q, String exchange) {
+        if (q == null || exchange == null) return q != null ? q.deltaAsk() : 0.0;
+        return switch (exchange.toLowerCase()) {
+            case "bybit" -> q.bybitAsk();
+            case "shark" -> q.sharkAsk();
+            case "coinswitch" -> q.coinswitchAsk();
+            default -> q.deltaAsk();
+        };
+    }
+
+    public static double bidForExchange(OptionQuote q, String exchange) {
+        if (q == null || exchange == null) return q != null ? q.bybitBid() : 0.0;
+        return switch (exchange.toLowerCase()) {
+            case "delta" -> q.deltaBid();
+            case "shark" -> q.sharkBid();
+            case "coinswitch" -> q.coinswitchBid();
+            default -> q.bybitBid();
+        };
     }
 
     private String classifyRiskWithDepth(double netEdge, double diffPct, double minDepth) {
