@@ -24,6 +24,7 @@
 /home/hp/Desktop/jv/Shark-Delta/src/main/java/com/sharkdelta/scanner/service/ExchangeFeedClient.java
 /home/hp/Desktop/jv/Shark-Delta/src/main/java/com/sharkdelta/scanner/model/AutoBotState.java
 /home/hp/Desktop/jv/Shark-Delta/src/main/java/com/sharkdelta/scanner/entity/BotUser.java
+/home/hp/Desktop/jv/Shark-Delta/src/main/java/com/sharkdelta/scanner/service/TradeLearningAgentService.java
 /home/hp/Desktop/jv/Shark-Delta/src/main/java/com/sharkdelta/scanner/service/JwtService.java
 /home/hp/Desktop/jv/Shark-Delta/src/main/java/com/sharkdelta/scanner/model/OptionQuote.java
 /home/hp/Desktop/jv/Shark-Delta/src/main/java/com/sharkdelta/scanner/repository/BotUserStateRepository.java

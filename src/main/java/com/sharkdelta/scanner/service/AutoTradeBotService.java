@@ -43,6 +43,7 @@ public class AutoTradeBotService {
     private final ExchangeOrderClient orderClient;
     private final TradeExecutionRepository tradeRepo;
     private final BotUserStateRepository userStateRepo;
+    private final TradeLearningAgentService learningAgent;
     private final ScannerProperties properties;
     private final double takerFeeBps;
 
@@ -67,6 +68,7 @@ public class AutoTradeBotService {
         final List<AutoTradePosition> closedPositions = new CopyOnWriteArrayList<>();
         final List<String> activityLog = new CopyOnWriteArrayList<>();
         final Map<String, Long> lossCooldownUntilMs = new ConcurrentHashMap<>();
+        final Map<String, Double> peakPnlMap = new ConcurrentHashMap<>();
 
         UserBotContext(String username, ScannerProperties.TradingBotConfig cfg) {
             this.username = username;
@@ -86,12 +88,14 @@ public class AutoTradeBotService {
             ExchangeOrderClient orderClient,
             TradeExecutionRepository tradeRepo,
             BotUserStateRepository userStateRepo,
+            TradeLearningAgentService learningAgent,
             ScannerProperties properties
     ) {
         this.scannerService = scannerService;
         this.orderClient = orderClient;
         this.tradeRepo = tradeRepo;
         this.userStateRepo = userStateRepo;
+        this.learningAgent = learningAgent;
         this.properties = properties;
         this.takerFeeBps = properties.takerFeeBps() > 0 ? properties.takerFeeBps() : 5.0;
     }
@@ -358,14 +362,22 @@ public class AutoTradeBotService {
             );
             ctx.openPositions.put(id, updated);
 
+            double peakPnl = Math.max(ctx.peakPnlMap.getOrDefault(id, unrealizedUsd), unrealizedUsd);
+            ctx.peakPnlMap.put(id, peakPnl);
+            // Cap per-trade stop-loss proportionally to target profit so 1 loss never wipes out 10 wins
+            double effectiveStopLoss = Math.min(ctx.maxLossUsd, Math.max(0.15, round2(pos.targetProfitUsd() * 1.15)));
+
             String expiryCloseReason = checkExpiryCloseReason(pos.expiry(), todayIst, nowTimeIst, live != null);
             if (expiryCloseReason != null) {
                 closePosition(ctx, updated, expiryCloseReason);
-            } else if (unrealizedUsd >= pos.targetProfitUsd() && pos.targetProfitUsd() > 0) {
+            } else if (pos.targetProfitUsd() > 0 && unrealizedUsd >= pos.targetProfitUsd() * 1.35) {
                 closePosition(ctx, updated, "TARGET_PROFIT");
+            } else if (pos.targetProfitUsd() > 0 && peakPnl >= pos.targetProfitUsd() * 0.60
+                    && unrealizedUsd <= peakPnl * 0.65 && unrealizedUsd > 0.02) {
+                closePosition(ctx, updated, "TRAILING_PROFIT_LOCK");
             } else if (currentSpread <= 0.05 && unrealizedUsd > 0) {
                 closePosition(ctx, updated, "SPREAD_CONVERGED_PROFIT");
-            } else if (unrealizedUsd <= -ctx.maxLossUsd) {
+            } else if (unrealizedUsd <= -effectiveStopLoss) {
                 closePosition(ctx, updated, "STOP_LOSS");
             }
         }
@@ -386,11 +398,17 @@ public class AutoTradeBotService {
                 .filter(this::hasHighProfitProbability)
                 .filter(q -> !isInLossCooldown(ctx, q, nowMs))
                 .filter(q -> !hasOpenPositionFor(ctx, q))
-                .sorted(Comparator.comparingDouble(this::profitScore).reversed())
+                .sorted(Comparator.comparingDouble((OptionQuote q) -> profitScore(q) * learningAgent.evaluate(q).multiplier()).reversed())
                 .toList();
 
         for (OptionQuote q : candidates) {
             if (ctx.openPositions.size() >= ctx.maxOpenPositions || ctx.walletBalanceUsd < 1.0) break;
+
+            var ai = learningAgent.evaluate(q);
+            if (!ai.allowed()) {
+                recordLog(ctx, ai.reason());
+                continue;
+            }
 
             double buyAsk = MarketScannerService.askForExchange(q, q.buyOn());
             double buyBid = MarketScannerService.bidForExchange(q, q.buyOn());
@@ -400,7 +418,7 @@ public class AutoTradeBotService {
 
             double tradeBudget = Math.min(Math.min(ctx.maxCapitalPerTradeUsd, 5.0), ctx.walletBalanceUsd);
             if (tradeBudget < 1.0) continue;
-            double usableBudget = Math.max(1.0, tradeBudget * 0.80);
+            double usableBudget = Math.min(tradeBudget, Math.max(1.0, tradeBudget * 0.75 * ai.multiplier()));
             double maxQtyByCap = round4(usableBudget / buyAsk);
             double safeQty = round4(Math.min(maxQtyByCap, q.safeFillQty()));
             if (safeQty < 0.001) continue;
@@ -419,7 +437,8 @@ public class AutoTradeBotService {
 
             ctx.walletBalanceUsd = round2(ctx.walletBalanceUsd - entryCostUsd);
             String id = UUID.randomUUID().toString().substring(0, 8).toUpperCase();
-            double targetProfitUsd = round2(Math.max(0.05, (q.netEdge() * safeQty) * (ctx.takeProfitPct / 100.0)));
+            double targetProfitUsd = round2(Math.max(0.08, (q.netEdge() * safeQty) * (ctx.takeProfitPct / 100.0)));
+            double cappedStopLoss = Math.min(ctx.maxLossUsd, Math.max(0.15, round2(targetProfitUsd * 1.15)));
             double entryLongSpread = buyBid - buyAsk;
             double entryShortSpread = sellBid - sellAsk;
             double entryFee = (buyAsk + sellBid) * (takerFeeBps / 10000.0);
@@ -434,13 +453,14 @@ public class AutoTradeBotService {
                     "OPEN", "-", nowIst(), "-"
             );
             ctx.openPositions.put(id, pos);
+            ctx.peakPnlMap.put(id, initialMtmUsd);
             tradeRepo.save(TradeExecutionRecord.fromModel(pos, ctx.username));
             saveUserState(ctx);
             recordLog(ctx, "ADDED #" + id + " [" + ctx.mode.get() + "]: " + q.asset() + " " + (long) q.strike()
                     + " " + q.type().getLabel() + " | Qty: " + safeQty
                     + " | Cost: $" + entryCostUsd
-                    + " | Target Profit: +$" + targetProfitUsd + " (₹" + round2(targetProfitUsd * inrRate) + ")"
-                    + " | Stop: -$" + ctx.maxLossUsd);
+                    + " | Target: +$" + targetProfitUsd + " | Stop: -$" + cappedStopLoss
+                    + " | " + ai.reason());
         }
     }
 
@@ -450,6 +470,7 @@ public class AutoTradeBotService {
                 pos.buyExchange(), pos.sellExchange(), pos.qty()
         );
         ctx.openPositions.remove(pos.id());
+        ctx.peakPnlMap.remove(pos.id());
         ctx.walletBalanceUsd = round2(ctx.walletBalanceUsd + pos.entryCostUsd() + pos.unrealizedPnlUsd());
 
         AutoTradePosition closed = new AutoTradePosition(
@@ -462,6 +483,7 @@ public class AutoTradeBotService {
         );
         ctx.closedPositions.add(0, closed);
         tradeRepo.save(TradeExecutionRecord.fromModel(closed, ctx.username));
+        learningAgent.retrainFromHistory();
         saveUserState(ctx);
         if (ctx.closedPositions.size() > 50) {
             ctx.closedPositions.remove(ctx.closedPositions.size() - 1);
