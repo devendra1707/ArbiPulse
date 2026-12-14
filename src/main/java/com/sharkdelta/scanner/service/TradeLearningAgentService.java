@@ -3,89 +3,89 @@ package com.sharkdelta.scanner.service;
 import com.sharkdelta.scanner.entity.TradeExecutionRecord;
 import com.sharkdelta.scanner.model.OptionQuote;
 import com.sharkdelta.scanner.repository.TradeExecutionRepository;
-import jakarta.annotation.PostConstruct;
-import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Self-learning quantitative AI agent that analyzes historical closed trades
- * from PostgreSQL to score routes, block losing patterns, and adapt position sizing.
+ * Per-user self-learning quantitative AI agent that analyzes each operator's own
+ * recent closed trades from PostgreSQL to score routes and adapt position sizing.
  */
 @Service
 public class TradeLearningAgentService {
 
-    public record PatternStats(int wins, int losses, double totalPnlUsd, double avgWinUsd, double avgLossUsd) {
+    public record PatternStats(int wins, int losses, double totalPnlUsd) {
         public int totalTrades() {
             return wins + losses;
         }
 
         public double bayesianWinRate() {
-            // Laplace/Bayesian smoothing with prior 1W / 1L so small samples stay balanced
             return (wins + 1.0) / (wins + losses + 2.0);
-        }
-
-        public double expectancyUsd() {
-            int n = totalTrades();
-            return n > 0 ? totalPnlUsd / n : 0.0;
         }
     }
 
     public record AiDecision(boolean allowed, double multiplier, double confidenceScore, String reason) {}
 
-    private record ModelSnapshot(
+    private record UserModelSnapshot(
             Map<String, PatternStats> assetTypeStats,
             Map<String, PatternStats> routeStats,
             Map<String, PatternStats> bucketStats,
-            int totalAnalyzed
+            int totalAnalyzed,
+            long updatedAtMs
     ) {}
 
     private final TradeExecutionRepository tradeRepo;
-    private final AtomicReference<ModelSnapshot> modelRef = new AtomicReference<>(
-            new ModelSnapshot(Map.of(), Map.of(), Map.of(), 0)
-    );
+    private final Map<String, UserModelSnapshot> userModels = new ConcurrentHashMap<>();
 
     public TradeLearningAgentService(TradeExecutionRepository tradeRepo) {
         this.tradeRepo = tradeRepo;
     }
 
-    @PostConstruct
-    public void init() {
-        retrainFromHistory();
-    }
-
-    @Scheduled(fixedDelay = 30000, initialDelay = 10000)
-    public void retrainFromHistory() {
+    public void retrainForUser(String username) {
+        if (username == null || username.isBlank()) return;
+        String key = username.toLowerCase();
         try {
-            List<TradeExecutionRecord> history = tradeRepo.findTop200ByStatusOrderByClosedAtDesc("CLOSED");
+            List<TradeExecutionRecord> history =
+                    tradeRepo.findTop50ByOperatorUsernameIgnoreCaseAndStatusOrderByClosedAtDesc(username, "CLOSED");
             Map<String, double[]> assetTypeAcc = new HashMap<>();
             Map<String, double[]> routeAcc = new HashMap<>();
             Map<String, double[]> bucketAcc = new HashMap<>();
 
-            for (TradeExecutionRecord r : history) {
-                var pos = r.toModel();
+            // Use most recent 30 closed trades so old regimes decay naturally
+            int limit = Math.min(30, history.size());
+            for (int i = 0; i < limit; i++) {
+                var pos = history.get(i).toModel();
                 double pnl = pos.unrealizedPnlUsd();
                 accumulate(assetTypeAcc, pos.asset() + "_" + pos.type().name(), pnl);
                 accumulate(routeAcc, pos.buyExchange() + "->" + pos.sellExchange(), pnl);
                 accumulate(bucketAcc, premiumBucket(pos.entryBuyAsk()), pnl);
             }
 
-            modelRef.set(new ModelSnapshot(
+            userModels.put(key, new UserModelSnapshot(
                     toStatsMap(assetTypeAcc),
                     toStatsMap(routeAcc),
                     toStatsMap(bucketAcc),
-                    history.size()
+                    limit,
+                    System.currentTimeMillis()
             ));
         } catch (Exception ignored) {
         }
     }
 
-    public AiDecision evaluate(OptionQuote q) {
-        ModelSnapshot m = modelRef.get();
+    public AiDecision evaluate(String username, OptionQuote q) {
+        String key = username != null ? username.toLowerCase() : "admin";
+        UserModelSnapshot m = userModels.get(key);
+        if (m == null || (System.currentTimeMillis() - m.updatedAtMs()) > 30_000L) {
+            retrainForUser(key);
+            m = userModels.get(key);
+        }
+        if (m == null || m.totalAnalyzed() == 0) {
+            return new AiDecision(true, 1.0, 55.0, "AI Fresh Model (learning from your trades)");
+        }
+
         String atKey = q.asset() + "_" + q.type().name();
         String routeKey = q.buyOn() + "->" + q.sellOn();
         double buyAsk = MarketScannerService.askForExchange(q, q.buyOn());
@@ -95,14 +95,11 @@ public class TradeLearningAgentService {
         PatternStats rt = m.routeStats().get(routeKey);
         PatternStats bk = m.bucketStats().get(bucketKey);
 
-        // Block historically toxic asset+type or route patterns (>= 3 trades, < 30% win rate, net negative)
-        if (at != null && at.totalTrades() >= 3 && at.bayesianWinRate() < 0.35 && at.totalPnlUsd() < -0.20) {
+        // Soft-throttle weak patterns instead of permanent deadlock: only block if high-loss AND low edge
+        boolean weakAssetType = at != null && at.totalTrades() >= 4 && at.bayesianWinRate() < 0.30 && at.totalPnlUsd() < -0.50;
+        if (weakAssetType && q.diffPct() < 12.0) {
             return new AiDecision(false, 0.0, 0.0,
-                    "AI-Agent blocked " + atKey + " (" + at.wins() + "W/" + at.losses() + "L, $" + round2(at.totalPnlUsd()) + ")");
-        }
-        if (rt != null && rt.totalTrades() >= 4 && rt.bayesianWinRate() < 0.30 && rt.totalPnlUsd() < -0.30) {
-            return new AiDecision(false, 0.0, 0.0,
-                    "AI-Agent blocked route " + routeKey + " (" + rt.wins() + "W/" + rt.losses() + "L)");
+                    "AI-Agent skipped weak " + atKey + " (" + at.wins() + "W/" + at.losses() + "L)");
         }
 
         double winPrior = 0.50;
@@ -123,7 +120,6 @@ public class TradeLearningAgentService {
         }
 
         double blendedWinRate = weightSum > 0 ? (weightedWin / weightSum) : winPrior;
-        // Scale position size between 0.65x (cautious probe) and 1.35x (proven winner)
         double sizeMultiplier = Math.max(0.65, Math.min(1.35, 0.55 + blendedWinRate));
         double confidence = round2(blendedWinRate * 100.0);
 
@@ -132,15 +128,9 @@ public class TradeLearningAgentService {
     }
 
     private static void accumulate(Map<String, double[]> acc, String key, double pnl) {
-        // [0]=wins, [1]=losses, [2]=totalPnl, [3]=winSum, [4]=lossSum
-        double[] d = acc.computeIfAbsent(key, k -> new double[5]);
-        if (pnl >= 0) {
-            d[0] += 1;
-            d[3] += pnl;
-        } else {
-            d[1] += 1;
-            d[4] += Math.abs(pnl);
-        }
+        double[] d = acc.computeIfAbsent(key, k -> new double[3]);
+        if (pnl >= 0) d[0] += 1;
+        else d[1] += 1;
         d[2] += pnl;
     }
 
@@ -148,11 +138,7 @@ public class TradeLearningAgentService {
         Map<String, PatternStats> out = new HashMap<>();
         for (var e : acc.entrySet()) {
             double[] d = e.getValue();
-            int w = (int) d[0];
-            int l = (int) d[1];
-            double avgW = w > 0 ? d[3] / w : 0.0;
-            double avgL = l > 0 ? d[4] / l : 0.0;
-            out.put(e.getKey(), new PatternStats(w, l, round2(d[2]), round2(avgW), round2(avgL)));
+            out.put(e.getKey(), new PatternStats((int) d[0], (int) d[1], round2(d[2])));
         }
         return out;
     }

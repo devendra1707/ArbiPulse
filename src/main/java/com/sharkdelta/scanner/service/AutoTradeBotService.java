@@ -398,15 +398,15 @@ public class AutoTradeBotService {
                 .filter(this::hasHighProfitProbability)
                 .filter(q -> !isInLossCooldown(ctx, q, nowMs))
                 .filter(q -> !hasOpenPositionFor(ctx, q))
-                .sorted(Comparator.comparingDouble((OptionQuote q) -> profitScore(q) * learningAgent.evaluate(q).multiplier()).reversed())
+                .filter(q -> learningAgent.evaluate(ctx.username, q).allowed())
+                .sorted(Comparator.comparingDouble((OptionQuote q) -> profitScore(q) * learningAgent.evaluate(ctx.username, q).multiplier()).reversed())
                 .toList();
 
         for (OptionQuote q : candidates) {
             if (ctx.openPositions.size() >= ctx.maxOpenPositions || ctx.walletBalanceUsd < 1.0) break;
 
-            var ai = learningAgent.evaluate(q);
+            var ai = learningAgent.evaluate(ctx.username, q);
             if (!ai.allowed()) {
-                recordLog(ctx, ai.reason());
                 continue;
             }
 
@@ -483,7 +483,7 @@ public class AutoTradeBotService {
         );
         ctx.closedPositions.add(0, closed);
         tradeRepo.save(TradeExecutionRecord.fromModel(closed, ctx.username));
-        learningAgent.retrainFromHistory();
+        learningAgent.retrainForUser(ctx.username);
         saveUserState(ctx);
         if (ctx.closedPositions.size() > 50) {
             ctx.closedPositions.remove(ctx.closedPositions.size() - 1);
