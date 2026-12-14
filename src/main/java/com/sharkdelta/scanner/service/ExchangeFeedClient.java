@@ -15,6 +15,7 @@ import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeFormatterBuilder;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
@@ -29,7 +30,10 @@ import java.util.Optional;
 public class ExchangeFeedClient {
 
     private static final Logger log = LoggerFactory.getLogger(ExchangeFeedClient.class);
-    private static final DateTimeFormatter BYBIT_DATE_FMT = DateTimeFormatter.ofPattern("dMMMyy", Locale.ENGLISH);
+    private static final DateTimeFormatter BYBIT_DATE_FMT = new DateTimeFormatterBuilder()
+            .parseCaseInsensitive()
+            .appendPattern("dMMMyy")
+            .toFormatter(Locale.ENGLISH);
     private static final DateTimeFormatter DELTA_SYMBOL_DATE_FMT = DateTimeFormatter.ofPattern("ddMMyy", Locale.ENGLISH);
 
     private final HttpClient httpClient;

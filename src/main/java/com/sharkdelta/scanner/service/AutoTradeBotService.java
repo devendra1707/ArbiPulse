@@ -13,6 +13,8 @@ import jakarta.annotation.PostConstruct;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
+import java.time.LocalDate;
+import java.time.LocalTime;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
@@ -316,12 +318,22 @@ public class AutoTradeBotService {
         if (snapshot == null || snapshot.quotes() == null) return;
         double inrRate = snapshot.inrRates() != null ? snapshot.inrRates().delta() : 85.0;
 
-        // 1. Update open positions with pure live market Mark-to-Market PnL & check auto-close
+        // 1. Update open positions with pure live market Mark-to-Market PnL & check auto-close / expiry settlement
+        List<OptionQuote> allLiveQuotes = scannerService.getLatestAllQuotes();
+        if (allLiveQuotes == null || allLiveQuotes.isEmpty()) {
+            allLiveQuotes = snapshot.quotes();
+        }
+        LocalDate todayIst = LocalDate.now(scannerService.getAppZoneId());
+        LocalTime nowTimeIst = LocalTime.now(scannerService.getAppZoneId());
+
         for (String id : new ArrayList<>(ctx.openPositions.keySet())) {
             AutoTradePosition pos = ctx.openPositions.get(id);
             if (pos == null) continue;
 
-            OptionQuote live = findMatchingQuote(snapshot.quotes(), pos);
+            OptionQuote live = findMatchingQuote(allLiveQuotes, pos);
+            if (live == null) {
+                live = findMatchingQuote(snapshot.quotes(), pos);
+            }
             double currentSpread = live != null ? live.diffUsd() : pos.currentSpreadUsd();
 
             double unrealizedUsd = pos.unrealizedPnlUsd();
@@ -346,8 +358,13 @@ public class AutoTradeBotService {
             );
             ctx.openPositions.put(id, updated);
 
-            if (unrealizedUsd >= pos.targetProfitUsd() && pos.targetProfitUsd() > 0) {
+            String expiryCloseReason = checkExpiryCloseReason(pos.expiry(), todayIst, nowTimeIst, live != null);
+            if (expiryCloseReason != null) {
+                closePosition(ctx, updated, expiryCloseReason);
+            } else if (unrealizedUsd >= pos.targetProfitUsd() && pos.targetProfitUsd() > 0) {
                 closePosition(ctx, updated, "TARGET_PROFIT");
+            } else if (currentSpread <= 0.05 && unrealizedUsd > 0) {
+                closePosition(ctx, updated, "SPREAD_CONVERGED_PROFIT");
             } else if (unrealizedUsd <= -ctx.maxLossUsd) {
                 closePosition(ctx, updated, "STOP_LOSS");
             }
@@ -362,6 +379,7 @@ public class AutoTradeBotService {
         long nowMs = System.currentTimeMillis();
         List<OptionQuote> candidates = snapshot.quotes().stream()
                 .filter(q -> "SAFE_ARB".equals(q.riskStatus()))
+                .filter(q -> checkExpiryCloseReason(q.expiry(), todayIst, nowTimeIst, true) == null)
                 .filter(q -> q.netEdge() >= ctx.minNetEdgeUsd)
                 .filter(q -> q.diffPct() >= effectiveMinDiff)
                 .filter(q -> q.safeFillQty() >= 0.50)
@@ -467,11 +485,21 @@ public class AutoTradeBotService {
     private boolean hasHighProfitProbability(OptionQuote q) {
         double buyAsk = MarketScannerService.askForExchange(q, q.buyOn());
         double buyBid = MarketScannerService.bidForExchange(q, q.buyOn());
-        if (buyAsk <= 0) return false;
+        double sellBid = MarketScannerService.bidForExchange(q, q.sellOn());
+        double sellAsk = MarketScannerService.askForExchange(q, q.sellOn());
+        if (buyAsk <= 0 || sellBid <= 0 || sellAsk <= 0) return false;
+
         double buySpread = Math.max(0.0, buyAsk - buyBid);
+        double sellSpread = Math.max(0.0, sellAsk - sellBid);
         double buySpreadPct = buySpread / buyAsk;
-        // Avoid wide illiquid spreads (>20%) and require net edge to beat entry spread cost
-        return buySpreadPct <= 0.20 && q.netEdge() > (buySpread * 0.5);
+        double sellSpreadPct = sellSpread / sellBid;
+        double totalExitSpread = buySpread + sellSpread;
+
+        // Require tight orderbook spreads on BOTH legs and cross-exchange edge > combined exit spread
+        return buySpreadPct <= 0.12
+                && sellSpreadPct <= 0.12
+                && q.diffUsd() > (totalExitSpread * 1.15)
+                && q.netEdge() > (totalExitSpread * 0.5);
     }
 
     private double profitScore(OptionQuote q) {
@@ -480,6 +508,22 @@ public class AutoTradeBotService {
         double spreadCost = Math.max(0.25, Math.max(0.0, buySpread) + Math.max(0.0, sellSpread));
         double liquidityFactor = Math.min(10.0, Math.max(1.0, q.safeFillQty()));
         return (q.netEdge() / spreadCost) * liquidityFactor + (q.diffPct() * 0.1);
+    }
+
+    private String checkExpiryCloseReason(String expiry, LocalDate todayIst, LocalTime nowTimeIst, boolean hasLiveFeed) {
+        if (expiry == null || expiry.isBlank()) return null;
+        try {
+            LocalDate expDate = LocalDate.parse(expiry);
+            if (expDate.isBefore(todayIst)) {
+                return "EXPIRY_SETTLED";
+            }
+            // Delta & Bybit options settle at 08:00 UTC (13:30 IST); auto-close 5 mins prior or if feed stops on expiry day
+            if (expDate.isEqual(todayIst) && (!nowTimeIst.isBefore(LocalTime.of(13, 25)) || !hasLiveFeed)) {
+                return "EXPIRY_AUTO_CLOSE";
+            }
+        } catch (Exception ignored) {
+        }
+        return null;
     }
 
     private boolean isInLossCooldown(UserBotContext ctx, OptionQuote q, long nowMs) {

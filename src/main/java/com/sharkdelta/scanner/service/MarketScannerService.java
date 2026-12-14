@@ -47,6 +47,7 @@ public class MarketScannerService {
     private final ExchangeFeedClient feedClient;
     private final ScannerProperties properties;
     private final AtomicReference<ScannerSnapshot> snapshotRef = new AtomicReference<>();
+    private final AtomicReference<List<OptionQuote>> latestAllQuotes = new AtomicReference<>(List.of());
     private final AtomicBoolean refreshing = new AtomicBoolean(false);
 
     private volatile double btcSpot = 96420.50;
@@ -89,8 +90,8 @@ public class MarketScannerService {
     @Scheduled(fixedDelayString = "${scanner.refresh-interval-ms:1000}", initialDelay = 1000)
     public void refreshInBackground() {
         long now = System.currentTimeMillis();
-        // Trigger non-blocking external API poll every 5s so 1s UI refreshes stay instant and never pile up HTTP threads
-        if ((now - lastExternalFetchMs) >= 5000 && refreshing.compareAndSet(false, true)) {
+        // Trigger non-blocking external API poll every 2s so 1s UI refreshes stay instant and never pile up HTTP threads
+        if ((now - lastExternalFetchMs) >= 2000 && refreshing.compareAndSet(false, true)) {
             lastExternalFetchMs = now;
             CompletableFuture.runAsync(this::fetchExternalFeedsSafe);
         }
@@ -379,6 +380,9 @@ public class MarketScannerService {
                 .filter(q -> !isExpired(q.expiry(), today))
                 .toList();
         List<OptionQuote> quotes = applyInrRates(baseQuotes, rates, DEFAULT_CAPITAL_USD);
+        if (latestAllQuotes.get().isEmpty() && !quotes.isEmpty()) {
+            latestAllQuotes.set(quotes);
+        }
         List<ExchangeTicker> tickers = buildExchangeTickers(delta, bybit, shark, coinswitch);
         List<CallPutHedgePair> hedgePairs = buildCallPutHedgePairs(quotes, DEFAULT_CAPITAL_USD, DEFAULT_SLIPPAGE_PCT, rates);
         List<ExchangeQuantityPlan> quantityPlans = buildQuantityPlans(tickers, DEFAULT_CAPITAL_USD, rates);
@@ -496,7 +500,17 @@ public class MarketScannerService {
             ));
         }
 
+        latestAllQuotes.set(List.copyOf(matched));
         return selectBalancedTopQuotes(matched, 120);
+    }
+
+    public List<OptionQuote> getLatestAllQuotes() {
+        List<OptionQuote> all = latestAllQuotes.get();
+        if (all != null && !all.isEmpty()) {
+            return all;
+        }
+        ScannerSnapshot snap = snapshotRef.get();
+        return snap != null && snap.quotes() != null ? snap.quotes() : List.of();
     }
 
     private List<OptionQuote> buildLiveQuotesFromDeltaOnly(Map<OptionContractKey, LiveOptionPrice> deltaOpts) {
@@ -669,9 +683,9 @@ public class MarketScannerService {
             double sBid, double sAsk,
             double cBid, double cAsk
     ) {
-        String[] names = {"Delta", "Bybit", "Shark", "CoinSwitch"};
-        double[] bids = {dBid, bBid, sBid, cBid};
-        double[] asks = {dAsk, bAsk, sAsk, cAsk};
+        String[] names = {"Delta", "Bybit"};
+        double[] bids = {dBid, bBid};
+        double[] asks = {dAsk, bAsk};
 
         String bestBuy = "Delta";
         String bestSell = "Bybit";

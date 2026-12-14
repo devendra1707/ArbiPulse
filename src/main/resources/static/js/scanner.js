@@ -1,10 +1,13 @@
 (() => {
     let isPaused = false;
-    let refreshIntervalSec = 60;
-    let countdown = 60;
+    let refreshIntervalSec = 1;
+    let countdown = 1;
     let activeTab = "all";
     let customInrOverride = false;
     let botJwtToken = null;
+    let snapshotInFlight = false;
+    let botInFlight = false;
+    let botPollTick = 0;
 
     const authHeaders = () => (botJwtToken ? { Authorization: `Bearer ${botJwtToken}` } : {});
 
@@ -42,6 +45,8 @@
     }
 
     async function fetchSnapshot() {
+        if (snapshotInFlight) return;
+        snapshotInFlight = true;
         const f = getFilters();
         const params = new URLSearchParams(f);
         try {
@@ -53,6 +58,8 @@
             renderSnapshot(data);
         } catch (e) {
             // Silent retry on next tick so UI never hangs
+        } finally {
+            snapshotInFlight = false;
         }
     }
 
@@ -211,6 +218,8 @@
     }
 
     async function fetchBotState() {
+        if (botInFlight) return;
+        botInFlight = true;
         try {
             const authRes = await fetch("/api/v1/scanner/bot/auth/status", {
                 cache: "no-store",
@@ -226,13 +235,16 @@
             if (el("botOperatorBadge")) {
                 el("botOperatorBadge").textContent = `Operator: ${auth.username}`;
             }
-            const [stateRes, auditRes] = await Promise.all([
-                fetch("/api/v1/scanner/bot/state", { cache: "no-store", headers: authHeaders() }),
-                fetch("/api/v1/scanner/audit/logs", { cache: "no-store", headers: authHeaders() })
-            ]);
+            botPollTick += 1;
+            const stateRes = await fetch("/api/v1/scanner/bot/state", { cache: "no-store", headers: authHeaders() });
             if (stateRes.ok) renderBotState(await stateRes.json());
-            if (auditRes.ok) renderAuditLogs(await auditRes.json());
-        } catch (e) { }
+            if (botPollTick % 5 === 1) {
+                const auditRes = await fetch("/api/v1/scanner/audit/logs", { cache: "no-store", headers: authHeaders() });
+                if (auditRes.ok) renderAuditLogs(await auditRes.json());
+            }
+        } catch (e) { } finally {
+            botInFlight = false;
+        }
     }
 
     function renderAuditLogs(logs) {
